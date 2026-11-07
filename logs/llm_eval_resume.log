@@ -1,0 +1,57 @@
+Safe-Slice (LLM planner)         id_test         viol=0.011 util=0.444 llm_calls=18 total_api_calls=0 tokens=0
+abl: LLM planner, no verifier    id_test         viol=0.029 util=0.443 llm_calls=18 total_api_calls=0 tokens=0
+LLM-only [1],[2] (no verifier)   id_test         viol=0.565 util=0.422 llm_calls=46 total_api_calls=0 tokens=0
+equal split                      id_test         viol=0.312 util=0.423 llm_calls=0 total_api_calls=0 tokens=0
+proportional                     id_test         viol=0.181 util=0.444 llm_calls=0 total_api_calls=0 tokens=0
+priority heuristic               id_test         viol=0.094 util=0.442 llm_calls=0 total_api_calls=0 tokens=0
+ppo                              id_test         viol=0.761 util=0.422 llm_calls=0 total_api_calls=0 tokens=0
+ppo_lag (avg-cost)               id_test         viol=0.072 util=0.440 llm_calls=0 total_api_calls=0 tokens=0
+safeslice_like [5]               id_test         viol=0.076 util=0.441 llm_calls=0 total_api_calls=0 tokens=0
+cvar_ppo (allocator only)        id_test         viol=0.029 util=0.443 llm_calls=0 total_api_calls=0 tokens=0
+Safe-Slice (rule planner)        id_test         viol=0.007 util=0.443 llm_calls=0 total_api_calls=0 tokens=0
+abl: no verifier                 id_test         viol=0.018 util=0.443 llm_calls=0 total_api_calls=0 tokens=0
+abl: no shift detector           id_test         viol=0.007 util=0.443 llm_calls=0 total_api_calls=0 tokens=0
+abl: avg-cost allocator          id_test         viol=0.014 util=0.443 llm_calls=0 total_api_calls=0 tokens=0
+Safe-Slice (LLM planner)         temporal_shift  viol=0.007 util=0.277 llm_calls=22 total_api_calls=0 tokens=0
+abl: LLM planner, no verifier    temporal_shift  viol=0.014 util=0.276 llm_calls=22 total_api_calls=0 tokens=0
+LLM-only [1],[2] (no verifier)   temporal_shift  viol=0.388 util=0.270 llm_calls=46 total_api_calls=0 tokens=0
+equal split                      temporal_shift  viol=0.000 util=0.277 llm_calls=0 total_api_calls=0 tokens=0
+proportional                     temporal_shift  viol=0.138 util=0.277 llm_calls=0 total_api_calls=0 tokens=0
+priority heuristic               temporal_shift  viol=0.087 util=0.275 llm_calls=0 total_api_calls=0 tokens=0
+ppo                              temporal_shift  viol=0.576 util=0.267 llm_calls=0 total_api_calls=0 tokens=0
+ppo_lag (avg-cost)               temporal_shift  viol=0.025 util=0.276 llm_calls=0 total_api_calls=0 tokens=0
+safeslice_like [5]               temporal_shift  viol=0.004 util=0.277 llm_calls=0 total_api_calls=0 tokens=0
+cvar_ppo (allocator only)        temporal_shift  viol=0.014 util=0.276 llm_calls=0 total_api_calls=0 tokens=0
+Safe-Slice (rule planner)        temporal_shift  viol=0.007 util=0.277 llm_calls=0 total_api_calls=0 tokens=0
+abl: no verifier                 temporal_shift  viol=0.014 util=0.276 llm_calls=0 total_api_calls=0 tokens=0
+abl: no shift detector           temporal_shift  viol=0.007 util=0.277 llm_calls=0 total_api_calls=0 tokens=0
+abl: avg-cost allocator          temporal_shift  viol=0.011 util=0.277 llm_calls=0 total_api_calls=0 tokens=0
+Safe-Slice (LLM planner)         spatial_shift   viol=0.000 util=0.451 llm_calls=16 total_api_calls=0 tokens=0
+abl: LLM planner, no verifier    spatial_shift   viol=0.000 util=0.451 llm_calls=16 total_api_calls=0 tokens=0
+LLM-only [1],[2] (no verifier)   spatial_shift   viol=0.388 util=0.433 llm_calls=46 total_api_calls=0 tokens=0
+equal split                      spatial_shift   viol=0.424 util=0.422 llm_calls=0 total_api_calls=0 tokens=0
+proportional                     spatial_shift   viol=0.149 util=0.451 llm_calls=0 total_api_calls=0 tokens=0
+priority heuristic               spatial_shift   viol=0.004 util=0.450 llm_calls=0 total_api_calls=0 tokens=0
+ppo                              spatial_shift   viol=0.696 util=0.435 llm_calls=0 total_api_calls=0 tokens=0
+ppo_lag (avg-cost)               spatial_shift   viol=0.014 util=0.450 llm_calls=0 total_api_calls=0 tokens=0
+safeslice_like [5]               spatial_shift   viol=0.011 util=0.450 llm_calls=0 total_api_calls=0 tokens=0
+cvar_ppo (allocator only)        spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=0 tokens=0
+Safe-Slice (rule planner)        spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=0 tokens=0
+abl: no verifier                 spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=0 tokens=0
+abl: no shift detector           spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=0 tokens=0
+abl: avg-cost allocator          spatial_shift   viol=0.004 util=0.451 llm_calls=0 total_api_calls=0 tokens=0
+Safe-Slice (LLM planner)         surge           viol=0.105 util=0.465 llm_calls=22 total_api_calls=0 tokens=0
+abl: LLM planner, no verifier    surge           viol=0.087 util=0.468 llm_calls=21 total_api_calls=0 tokens=0
+LLM-only [1],[2] (no verifier)   surge           viol=0.551 util=0.441 llm_calls=46 total_api_calls=23 tokens=13100
+equal split                      surge           viol=0.388 util=0.413 llm_calls=0 total_api_calls=23 tokens=13100
+proportional                     surge           viol=0.315 util=0.473 llm_calls=0 total_api_calls=23 tokens=13100
+priority heuristic               surge           viol=0.214 util=0.466 llm_calls=0 total_api_calls=23 tokens=13100
+ppo                              surge           viol=0.775 util=0.442 llm_calls=0 total_api_calls=23 tokens=13100
+ppo_lag (avg-cost)               surge           viol=0.181 util=0.458 llm_calls=0 total_api_calls=23 tokens=13100
+safeslice_like [5]               surge           viol=0.217 util=0.468 llm_calls=0 total_api_calls=23 tokens=13100
+cvar_ppo (allocator only)        surge           viol=0.120 util=0.464 llm_calls=0 total_api_calls=23 tokens=13100
+Safe-Slice (rule planner)        surge           viol=0.083 util=0.468 llm_calls=0 total_api_calls=23 tokens=13100
+abl: no verifier                 surge           viol=0.087 util=0.468 llm_calls=0 total_api_calls=23 tokens=13100
+abl: no shift detector           surge           viol=0.080 util=0.468 llm_calls=0 total_api_calls=23 tokens=13100
+abl: avg-cost allocator          surge           viol=0.098 util=0.467 llm_calls=0 total_api_calls=23 tokens=13100
+wrote C:\Users\hazen\safe-slice\results\llm_episodes.csv API calls this run: 23 tokens: 13100

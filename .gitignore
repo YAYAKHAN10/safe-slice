@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+data/raw/
+data/processed/days/
+*.pyc
+node_modules/
+.pytest_cache/

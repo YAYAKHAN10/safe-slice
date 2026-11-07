@@ -1,0 +1,59 @@
+Safe-Slice (LLM planner)         id_test         viol=0.011 util=0.444 llm_calls=18 total_api_calls=18 tokens=10909
+abl: LLM planner, no verifier    id_test         viol=0.029 util=0.443 llm_calls=18 total_api_calls=29 tokens=17712
+LLM-only [1],[2] (no verifier)   id_test         viol=0.565 util=0.422 llm_calls=46 total_api_calls=75 tokens=49213
+equal split                      id_test         viol=0.312 util=0.423 llm_calls=0 total_api_calls=75 tokens=49213
+proportional                     id_test         viol=0.181 util=0.444 llm_calls=0 total_api_calls=75 tokens=49213
+priority heuristic               id_test         viol=0.094 util=0.442 llm_calls=0 total_api_calls=75 tokens=49213
+ppo                              id_test         viol=0.761 util=0.422 llm_calls=0 total_api_calls=75 tokens=49213
+ppo_lag (avg-cost)               id_test         viol=0.072 util=0.440 llm_calls=0 total_api_calls=75 tokens=49213
+safeslice_like [5]               id_test         viol=0.076 util=0.441 llm_calls=0 total_api_calls=75 tokens=49213
+cvar_ppo (allocator only)        id_test         viol=0.029 util=0.443 llm_calls=0 total_api_calls=75 tokens=49213
+Safe-Slice (rule planner)        id_test         viol=0.007 util=0.443 llm_calls=0 total_api_calls=75 tokens=49213
+abl: no verifier                 id_test         viol=0.018 util=0.443 llm_calls=0 total_api_calls=75 tokens=49213
+abl: no shift detector           id_test         viol=0.007 util=0.443 llm_calls=0 total_api_calls=75 tokens=49213
+abl: avg-cost allocator          id_test         viol=0.014 util=0.443 llm_calls=0 total_api_calls=75 tokens=49213
+Safe-Slice (LLM planner)         temporal_shift  viol=0.007 util=0.277 llm_calls=22 total_api_calls=97 tokens=62501
+abl: LLM planner, no verifier    temporal_shift  viol=0.014 util=0.276 llm_calls=22 total_api_calls=110 tokens=70339
+LLM-only [1],[2] (no verifier)   temporal_shift  viol=0.388 util=0.270 llm_calls=46 total_api_calls=156 tokens=100238
+equal split                      temporal_shift  viol=0.000 util=0.277 llm_calls=0 total_api_calls=156 tokens=100238
+proportional                     temporal_shift  viol=0.138 util=0.277 llm_calls=0 total_api_calls=156 tokens=100238
+priority heuristic               temporal_shift  viol=0.087 util=0.275 llm_calls=0 total_api_calls=156 tokens=100238
+ppo                              temporal_shift  viol=0.576 util=0.267 llm_calls=0 total_api_calls=156 tokens=100238
+ppo_lag (avg-cost)               temporal_shift  viol=0.025 util=0.276 llm_calls=0 total_api_calls=156 tokens=100238
+safeslice_like [5]               temporal_shift  viol=0.004 util=0.277 llm_calls=0 total_api_calls=156 tokens=100238
+cvar_ppo (allocator only)        temporal_shift  viol=0.014 util=0.276 llm_calls=0 total_api_calls=156 tokens=100238
+Safe-Slice (rule planner)        temporal_shift  viol=0.007 util=0.277 llm_calls=0 total_api_calls=156 tokens=100238
+abl: no verifier                 temporal_shift  viol=0.014 util=0.276 llm_calls=0 total_api_calls=156 tokens=100238
+abl: no shift detector           temporal_shift  viol=0.007 util=0.277 llm_calls=0 total_api_calls=156 tokens=100238
+abl: avg-cost allocator          temporal_shift  viol=0.011 util=0.277 llm_calls=0 total_api_calls=156 tokens=100238
+Safe-Slice (LLM planner)         spatial_shift   viol=0.000 util=0.451 llm_calls=16 total_api_calls=172 tokens=109067
+abl: LLM planner, no verifier    spatial_shift   viol=0.000 util=0.451 llm_calls=16 total_api_calls=180 tokens=113513
+LLM-only [1],[2] (no verifier)   spatial_shift   viol=0.388 util=0.433 llm_calls=46 total_api_calls=226 tokens=143355
+equal split                      spatial_shift   viol=0.424 util=0.422 llm_calls=0 total_api_calls=226 tokens=143355
+proportional                     spatial_shift   viol=0.149 util=0.451 llm_calls=0 total_api_calls=226 tokens=143355
+priority heuristic               spatial_shift   viol=0.004 util=0.450 llm_calls=0 total_api_calls=226 tokens=143355
+ppo                              spatial_shift   viol=0.696 util=0.435 llm_calls=0 total_api_calls=226 tokens=143355
+ppo_lag (avg-cost)               spatial_shift   viol=0.014 util=0.450 llm_calls=0 total_api_calls=226 tokens=143355
+safeslice_like [5]               spatial_shift   viol=0.011 util=0.450 llm_calls=0 total_api_calls=226 tokens=143355
+cvar_ppo (allocator only)        spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=226 tokens=143355
+Safe-Slice (rule planner)        spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=226 tokens=143355
+abl: no verifier                 spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=226 tokens=143355
+abl: no shift detector           spatial_shift   viol=0.000 util=0.451 llm_calls=0 total_api_calls=226 tokens=143355
+abl: avg-cost allocator          spatial_shift   viol=0.004 util=0.451 llm_calls=0 total_api_calls=226 tokens=143355
+Safe-Slice (LLM planner)         surge           viol=0.105 util=0.465 llm_calls=22 total_api_calls=248 tokens=157597
+abl: LLM planner, no verifier    surge           viol=0.087 util=0.468 llm_calls=21 total_api_calls=264 tokens=168893
+Traceback (most recent call last):
+  File "C:\Users\hazen\safe-slice\evaluate_llm.py", line 91, in <module>
+    main()
+  File "C:\Users\hazen\safe-slice\evaluate_llm.py", line 74, in main
+    r = rollout(ctrl, ds, cfg, surge=ss)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\hazen\safe-slice\safeslice\runner.py", line 32, in rollout
+    alloc, aux = controller.act(obs)
+                 ^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\hazen\safe-slice\safeslice\agent.py", line 326, in act
+    out, l, _ = self.llm(LLM_ONLY_SYSTEM, ctx, f"llm_only|{self.llm.model}|{hash_text(ctx)}")
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\hazen\safe-slice\safeslice\agent.py", line 92, in __call__
+    raise RuntimeError(f"LLM call failed after retries: {msg[:300]}")
+RuntimeError: LLM call failed after retries: Error code: 400 - {'error': {'message': "Failed to validate JSON. Please adjust your prompt. See 'failed_generation' for more details.", 'type': 'invalid_request_error', 'code': 'json_validate_failed', 'failed_generation': ''}}
