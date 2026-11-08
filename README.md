@@ -62,7 +62,10 @@ between over-reserving (wasted capacity) and under-reserving (SLA violations).
 ## Quick start (no download or training needed)
 
 The repo already contains the processed dataset (`data/processed/slices.npz`), the trained models (`runs/`)
-and all results, so you can test straight away:
+and all results, so you can test straight away.
+
+**One click:** double-click `run.bat` on Windows, or run `bash run.sh` on Linux/macOS. It sets up the environment,
+runs the tests and the full evaluation, and rebuilds the results. Or step by step:
 
 ```bash
 python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # (bin/ on Linux/macOS)

@@ -1,0 +1,26 @@
+@echo off
+REM Safe-Slice: one-click setup + run on Windows. Needs Python 3.10+ (tested on 3.12).
+REM Uses the bundled dataset and trained models, so no download or training is needed.
+cd /d "%~dp0"
+
+if not exist .venv\Scripts\python.exe (
+    echo [1/5] Creating virtual environment...
+    py -3 -m venv .venv 2>nul || python -m venv .venv || (echo Python not found. Install Python 3.12 from python.org & pause & exit /b 1)
+)
+echo [2/5] Installing packages (first run only takes a few minutes)...
+.venv\Scripts\python -m pip install -q --upgrade pip
+.venv\Scripts\python -m pip install -q -r requirements.txt || (echo pip install failed & pause & exit /b 1)
+
+echo [3/5] Unit tests...
+.venv\Scripts\python -m pytest -q tests || (pause & exit /b 1)
+
+echo [4/5] Evaluating all trained methods on all test splits...
+.venv\Scripts\python evaluate.py || (pause & exit /b 1)
+
+echo [5/5] LLM experiments (replayed from results\llm_cache.jsonl unless GROQ_API_KEY is in .env) and report...
+.venv\Scripts\python evaluate_llm.py || echo LLM step skipped - see README
+.venv\Scripts\python make_report.py
+
+echo.
+echo Done. Results: results\summary.md and results\figures\
+pause
