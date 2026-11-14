@@ -1,6 +1,6 @@
 """SliceEnv: a vectorised network-slicing simulator driven by real Milan traffic traces.
 
-One episode = one site (a 2x2 block of Milan grid cells) over one day, at 10-minute
+One episode = one site (a 4x4 block of Milan grid cells) over one day, at 10-minute
 control steps. Three slices share a bandwidth budget B (Mbps):
 
     slice 0  eMBB   <- internet activity   SLA: serve >= 95% of demand
@@ -28,7 +28,7 @@ SLICES = ("eMBB", "URLLC", "mMTC")
 
 @dataclass
 class EnvConfig:
-    B: float = 140.0              # total bandwidth (Mbps); calibrated floors exceed B on ~2% of normal steps
+    B: float = 110.0              # total bandwidth (Mbps) = p95 of training total demand, so capacity binds
     beta: float = 0.5             # value of 1 Mbps left to best effort (vs 1.0 for served slice traffic)
     embb_sla: float = 0.95        # eMBB must receive >= 95% of its demand
     urllc_c: float = 9.0          # URLLC latency L = c / (x - d) ms  (M/M/1 sojourn time)

@@ -8,7 +8,8 @@ allocator to use (nominal / conservative CVaR policy) and the per-slice safety m
 the verifier enforces. Every action reaching the network passes the verifier.
 
 Also contains the LLM-only baseline (WirelessAgent / LLM-xApp style): the LLM proposes the
-allocation directly with an in-prompt self-check, and no independent verifier.
+allocation directly with an in-prompt self-check, and no independent verifier. By default it
+decides every 10-min step, the same cadence as every other method.
 
 All components are vectorised over N parallel episodes; each episode keeps its own plan.
 """
@@ -52,18 +53,26 @@ class GroqLLM:
         self._last = 0.0
         self.calls = 0
         self.tokens = 0
+        self.busy = 0.0   # wall seconds inside __call__ (API, pacing waits, retries)
 
     def __call__(self, system: str, user: str, key: str) -> tuple[dict, float, bool]:
         """Returns (parsed_json, latency_s, from_cache). Latency of cached calls is the
         latency measured when the call was originally made."""
+        key = f"{key}|{hash_text(system)}"   # a changed system prompt never replays a stale answer
         if key in self.cache:
             rec = self.cache[key]
             return rec["out"], rec["latency"], True
         if self.client is None:
             raise RuntimeError("GROQ_API_KEY is not set and this prompt is not in the cache "
                                "(results/llm_cache.jsonl). Add a key to .env to make new LLM calls.")
-        bad_json = 0
         t_first = time.perf_counter()
+        try:
+            return self._call(system, user, key, t_first)
+        finally:
+            self.busy += time.perf_counter() - t_first
+
+    def _call(self, system, user, key, t_first):
+        bad_json = 0
         for attempt in range(40):
             wait = self.min_interval - (time.time() - self._last)
             if wait > 0:
@@ -114,7 +123,7 @@ class GroqLLM:
 
 
 # --------------------------------------------------------------------------- planners
-PLANNER_SYSTEM = """You plan for Safe-Slice, which shares B=140 Mbps between 3 network slices. SLAs: eMBB gets >=95% of demand; URLLC needs allocation >= demand+1.8 Mbps (5 ms latency); mMTC backlog <= 24 Mb. Unreserved bandwidth goes to best effort, so over-reserving wastes capacity.
+PLANNER_SYSTEM = """You plan for Safe-Slice, which shares B={B:g} Mbps between 3 network slices. SLAs: eMBB gets >=95% of demand; URLLC needs allocation >= demand+1.8 Mbps (5 ms latency); mMTC backlog <= 24 Mb. Unreserved bandwidth goes to best effort, so over-reserving wastes capacity.
 You do not allocate. You set: allocator = "nominal" (efficient CVaR policy) or "conservative" (reserves more); margin per slice in [1.0, 3.0] = multiplier on the verifier's demand upper-forecast (1.0 = calibrated for normal traffic). Raise a slice's margin only if its traffic has shifted (detector SHIFT, high z, forecast exceedances, violations); otherwise keep 1.0.
 Reply JSON only: {"allocator":"nominal|conservative","margin":{"eMBB":x,"URLLC":x,"mMTC":x},"reason":"<short>"}"""
 
@@ -175,7 +184,7 @@ class LLMPlanner:
     def plan(self, i, t, env, det, stats, cur, mu_tod, trigger):
         ctx = planner_context(i, t, env, det, stats, cur, mu_tod, trigger)
         key = f"{self.tag}|{self.llm.model}|{hash_text(ctx)}"
-        out, lat, _ = self.llm(PLANNER_SYSTEM, ctx, key)
+        out, lat, _ = self.llm(PLANNER_SYSTEM.replace("{B:g}", f"{env.cfg.B:g}"), ctx, key)
         if "_error" in out:
             return dict(cur, reason="LLM output invalid - kept previous plan"), lat
         return sanitize_plan(out), lat
@@ -207,6 +216,7 @@ class SafeSliceAgent:
     planner: Any                        # RulePlanner | LLMPlanner | None
     forecaster: Any = None              # safety model used by the exceedance monitor
     replan_every: int = 18              # periodic review every 3 h
+    defer_infeasible: bool = True       # verifier keeps the proposal when its floors do not fit in B
     name: str = "safe_slice"
     log: list = field(default_factory=list)
 
@@ -296,7 +306,7 @@ class SafeSliceAgent:
         env = self.env
         margin = np.array([[p["margin"][k] for k in SLICES] for p in self.plans])
         floors = self.verifier.floors(env.last_demand, env.q, margin, env.t)
-        x, rep = self.verifier.project(s["proposal"], floors)
+        x, rep = self.verifier.project(s["proposal"], floors, self.verifier.pt, defer=self.defer_infeasible)
         return {"action": x, "report": rep}
 
     # ---- public step
@@ -313,14 +323,14 @@ class SafeSliceAgent:
 
 
 # --------------------------------------------------------------------------- LLM-only baseline
-LLM_ONLY_SYSTEM = """You directly allocate bandwidth (Mbps) to 3 network slices sharing B=140 Mbps. SLAs: eMBB gets >=95% of demand; URLLC needs allocation >= demand+1.8 Mbps (5 ms latency); mMTC backlog <= 24 Mb (backlog grows when allocation < demand). Unreserved bandwidth goes to best effort (worth half), so do not over-reserve. Your allocation is held for the next 60 minutes (6 steps); next demand is unknown, so leave headroom. Self-check before answering: total <= 140 and each SLA met for expected demand.
+LLM_ONLY_SYSTEM = """You directly allocate bandwidth (Mbps) to 3 network slices sharing B={B:g} Mbps. SLAs: eMBB gets >=95% of demand; URLLC needs allocation >= demand+1.8 Mbps (5 ms latency); mMTC backlog <= 24 Mb (backlog grows when allocation < demand). Unreserved bandwidth goes to best effort (worth half), so do not over-reserve. Your allocation is applied for the next {HOLD} minutes; next demand is unknown, so leave headroom. Self-check before answering: total <= {B:g} and each SLA met for expected demand.
 Reply JSON only: {"eMBB":mbps,"URLLC":mbps,"mMTC":mbps,"reason":"<short>"}"""
 
 
 @dataclass
 class LLMOnlyAgent:
     llm: GroqLLM
-    hold: int = 6                       # one reconfiguration slot = 1 h
+    hold: int = 1                       # steps between LLM decisions (1 = every 10 min, like all other methods)
     name: str = "llm_only"
     log: list = field(default_factory=list)
 
@@ -346,7 +356,7 @@ class LLMOnlyAgent:
                                f"viol6={int(self.viol_hist[i, :, k].sum())}")
                 ctx.append(f"mMTC_backlog={env.q[i]:.0f}Mb")
                 ctx = "\n".join(ctx)
-                out, l, _ = self.llm(LLM_ONLY_SYSTEM, ctx, f"llm_only|{self.llm.model}|{hash_text(ctx)}")
+                out, l, _ = self.llm(LLM_ONLY_SYSTEM.replace("{B:g}", f"{env.cfg.B:g}").replace("{HOLD}", str(10 * self.hold)), ctx, f"llm_only|{self.llm.model}|{hash_text(ctx)}")
                 try:
                     if "_error" not in out:
                         self.cur[i] = [max(0.0, float(out.get(s, 0.0))) for s in SLICES]

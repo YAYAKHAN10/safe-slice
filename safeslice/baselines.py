@@ -2,9 +2,9 @@
 
 EqualSplit      - B/3 per slice (static provisioning)
 Proportional    - share of B proportional to last observed demand (LLM-xApp's proportional baseline)
-PriorityHeuristic - safe-by-construction rule (HORIZON-style, no learning): reserve the
-                  calibrated upper forecast for each slice in priority order URLLC > eMBB > mMTC,
-                  give the rest to best effort. Fixed margin -> cannot adapt to shift.
+PriorityHeuristic - safe-by-construction rule (HORIZON-style, no learning): reserve exactly the
+                  verifier's floors (calibrated upper forecast, ACI-adapted) and give the rest
+                  to best effort. `margin` sweeps its efficiency-risk trade-off.
 CostModelShield - SafeSlice-like learned safety layer (Nagib et al. 2025): an MLP predicts the
                   step SLA cost of (obs, allocation); unsafe actions are moved to the nearest
                   action whose predicted cost is <= tau (gradient-based projection).
@@ -51,7 +51,26 @@ class PriorityHeuristic:
 
     def __call__(self, obs, env: SliceEnv):
         floors = self.v.floors(env.last_demand, env.q, self.margin, env.t)
-        x, _ = self.v.project(np.zeros_like(floors), floors)
+        x, _ = self.v.project(np.zeros_like(floors), floors, self.v.pt)
+        return x
+
+
+class Oracle:
+    """Reference bound (not a controller): knows the true demand of the step and reserves exactly
+    the SLA need. Its remaining violations are unavoidable (demand above capacity)."""
+    name = "oracle"
+
+    def __init__(self, cfg: EnvConfig):
+        self.cfg = cfg
+
+    def __call__(self, obs, env: SliceEnv):
+        c, d = self.cfg, env._noisy(env.ep, env.t)   # same draw the env applies at this step
+        need = np.stack([c.embb_sla * d[:, 0], d[:, 1] + c.urllc_headroom,
+                         np.maximum(0.0, env.q + d[:, 2] - c.mmtc_qmax)], 1) + 1e-6
+        x = need.copy()
+        x[:, 1] = np.minimum(need[:, 1], c.B)               # URLLC first, then the rest pro rata
+        rest, other = c.B - x[:, 1], need[:, 0] + need[:, 2]
+        x[:, [0, 2]] *= np.minimum(1.0, rest / other)[:, None]
         return x
 
 

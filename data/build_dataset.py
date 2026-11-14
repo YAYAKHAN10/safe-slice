@@ -5,15 +5,16 @@ Slice mapping: eMBB <- internet, URLLC <- calls, mMTC <- SMS.
 Scaling: demand_k(s,t) = BASE_k * raw_k(s,t) / (G_k * a_s)
     G_k : mean of slice-k activity over all candidate sites on training days (global unit)
     a_s : the site's own mean training-period load (in global units) -> capacity is
-          provisioned per site from its own history, as an operator would do. The mix of
-          slices and the daily shape still differ between sites and days.
+          provisioned per site from its own history, as an operator would do. Unseen
+          (spatial-shift) sites have no history and use the mean a_s of the ID sites, so
+          their higher real load is kept.
 
 Splits (episode = one site x one day):
     train          ID sites  x 13 weekdays (Nov 4-20)
     val            ID sites  x Nov 21-22            (calibration / detector threshold)
     id_test        ID sites  x Nov 25-29            (in-distribution test)
     temporal_shift ID sites  x Dec 24,25,26,31, Jan 1   (holiday traffic)
-    spatial_shift  hot sites (city centre, top 5% load, never seen) x Nov 25-29
+    spatial_shift  unseen busier sites (1.2-1.5x the mean ID load) x Nov 25-29
 The synthetic surge split is generated at evaluation time from id_test (see evaluate.py).
 """
 from __future__ import annotations
@@ -34,6 +35,7 @@ TEST = ["2013-11-25", "2013-11-26", "2013-11-27", "2013-11-28", "2013-11-29"]
 HOLIDAY = ["2013-12-24", "2013-12-25", "2013-12-26", "2013-12-31", "2014-01-01"]
 BASE = np.array([45.0, 12.0, 8.0])  # mean Mbps for eMBB, URLLC, mMTC at a typical site
 N_ID, N_HOT = 64, 24
+HOT_BAND = (1.2, 1.5)  # spatial-shift sites: load relative to the mean ID site (training period)
 BLOCK = 4
 NS = 100 // BLOCK
 SEED = 7
@@ -56,14 +58,19 @@ def main():
     active = (site_mean > 0).all(1) & (tr.min((1, 2)) >= 0).all(1)
     G = site_mean[active].mean(0)
     load_s = (site_mean / G).mean(1)                                 # a_s
-    lo, hi, top = np.quantile(load_s[active], [0.4, 0.8, 0.95])
+    lo, hi = np.quantile(load_s[active], [0.4, 0.8])
     id_pool = np.where(active & (load_s >= lo) & (load_s <= hi))[0]
-    hot_pool = np.where(active & (load_s >= top))[0]
     id_sites = np.sort(rng.choice(id_pool, N_ID, replace=False))
+    a_id = load_s[id_sites].mean()
+    r = load_s / a_id
+    hot_pool = np.setdiff1d(np.where(active & (r >= HOT_BAND[0]) & (r <= HOT_BAND[1]))[0], id_sites)
     hot_sites = np.sort(rng.choice(hot_pool, min(N_HOT, len(hot_pool)), replace=False))
 
     def scale(x, sites):
-        return BASE * x / (G * load_s[sites][:, None, None, None])
+        # ID sites are provisioned from their own history; unseen sites have no history, so they
+        # get the standard (mean ID) provisioning and keep their real, higher load (spatial shift).
+        a = load_s[sites] if sites is id_sites else np.full(len(sites), a_id)
+        return BASE * x / (G * a[:, None, None, None])
 
     def episodes(days, sites):
         x = scale(load(days)[sites], sites)                          # (S, D, 144, 3)
@@ -76,12 +83,12 @@ def main():
         splits[name], meta[name] = episodes(days, sites)
         d = splits[name]
         print(f"{name:15s} episodes={len(d):4d} mean={d.mean((0, 1)).round(1)} p95_total={np.quantile(d.sum(2), 0.95):.1f}"
-              f" frac_total>100={np.mean(d.sum(2) > 100):.3f}")
+              f" frac_total>110={np.mean(d.sum(2) > 110):.3f}")
     np.savez_compressed(OUT, **splits)
     (OUT.with_suffix(".json")).write_text(json.dumps({
         "slices": ["eMBB", "URLLC", "mMTC"], "base_mbps": BASE.tolist(), "G": G.tolist(),
         "id_sites": id_sites.tolist(), "hot_sites": hot_sites.tolist(),
-        "load_quantiles": {"lo": lo, "hi": hi, "top": top}, "episodes": meta}, indent=1))
+        "load_quantiles": {"lo": lo, "hi": hi}, "hot_band_vs_id_mean": HOT_BAND, "episodes": meta}, indent=1))
     print("saved", OUT)
 
 

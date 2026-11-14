@@ -1,8 +1,14 @@
 """Build result tables (results/summary.md, results/summary.csv) and figures (results/figures/*.png)
-from results/episodes.csv, results/pooled.csv, results/llm_episodes.csv and runs/*/train_log.jsonl."""
+from results/episodes.csv, results/pooled.csv, results/llm_episodes.csv and runs/*/train_log.jsonl.
+
+Statistics: the unit of replication is the training seed. Episode metrics are averaged within each
+(method, seed, split); tables give mean and 95% t-interval over seeds; Safe-Slice is compared with
+every other method by a paired Wilcoxon signed-rank test over seeds, Holm-corrected per metric,
+with the rank-biserial effect size. Constrained families are also compared at Safe-Slice's reward
+(per-seed linear interpolation along each family's limit sweep).
+"""
 from __future__ import annotations
 
-import copy
 import json
 
 import matplotlib
@@ -10,22 +16,28 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy import stats
 
-from safeslice.common import RESULTS, RUNS, SEEDS, build_safety, load_splits
+from evaluate import HEURISTIC_MARGINS, SAFE_SLICE, TEST_SPLITS as SPLITS
+from safeslice.common import RESULTS, RUNS, SEEDS, load_splits
 from safeslice.env import SLICES, EnvConfig
 
 FIG = RESULTS / "figures"
-SPLITS = ["id_test", "temporal_shift", "spatial_shift", "surge"]
 SPLIT_LABEL = {"id_test": "In-distribution", "temporal_shift": "Temporal shift (holidays)",
-               "spatial_shift": "Spatial shift (unseen hot sites)", "surge": "Abrupt surge"}
-# reference categorical palette (validated order), neutral for non-highlighted marks
+               "spatial_shift": "Spatial shift (unseen busy sites)", "surge": "Abrupt surge"}
 C = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 GREY, INK, INK2 = "#a3a29c", "#0b0b0b", "#52514e"
-HL = "Safe-Slice (rule planner)"
-METRICS = [("viol_rate", "SLA violation rate", "{:.3f}"), ("cvar95_cost", "CVaR95 of SLA shortfall", "{:.3f}"),
-           ("max_cost", "Worst-step shortfall", "{:.3f}"), ("util", "Utilisation", "{:.3f}"),
-           ("reward", "Reward", "{:.3f}"), ("repair_rate", "Repair rate", "{:.2f}"),
-           ("dec_ms_p95", "Decision p95 (ms)", "{:.2f}")]
+METRICS = [("viol_rate", "SLA violation rate"), ("cvar95_cost", "CVaR95 of SLA shortfall"),
+           ("max_cost", "Worst-step shortfall"), ("reward", "Reward"), ("best_effort", "Best-effort share"),
+           ("repair_rate", "Repair rate"), ("dec_ms_p95", "Decision p95 (ms)")]
+# families swept along their limit, used for matched-reward comparisons and Pareto plots
+FAMILIES = {"priority heuristic": [f"heuristic (m={m})" for m in HEURISTIC_MARGINS],
+            "PPO-Lagrangian (avg-cost)": [f"ppo_lag (E[c]<={x})" for x in [0.02, 0.01, 0.005, 0.001]],
+            "CVaR-PPO, no verifier": [f"cvar_ppo (k={x})" for x in [0.2, 0.15, 0.12, 0.06, 0.035]]}
+# planned comparisons (Phase 2 baselines at their operating points + ablations); sweep points are for Pareto plots
+PRIMARY = ["heuristic (m=1.0)", "heuristic (m=2.0)", "ppo_lag (E[c]<=0.005)", "cvar_ppo (k=0.06)", "safeslice_like [5]",
+           "abl: no verifier", "abl: fixed shield (no ACI)", "abl: shrink instead of defer", "abl: no detector/planner",
+           "abl: avg-cost allocator"]
 
 plt.rcParams.update({"font.size": 9, "axes.edgecolor": "#c3c2b7", "axes.labelcolor": INK2, "xtick.color": INK2,
                      "ytick.color": INK2, "axes.spines.top": False, "axes.spines.right": False,
@@ -33,169 +45,246 @@ plt.rcParams.update({"font.size": 9, "axes.edgecolor": "#c3c2b7", "axes.labelcol
                      "legend.frameon": False})
 
 
-def ms(x: pd.Series) -> str:
-    return f"{x.mean():.3f} ± {x.std(ddof=0):.3f}" if len(x) > 1 else f"{x.mean():.3f}"
+def per_seed(ep: pd.DataFrame, methods_static: set) -> pd.DataFrame:
+    """(method, seed, split) means; static methods (seed -1) are repeated for every seed so they pair."""
+    ps = ep.groupby(["method", "seed", "split"]).mean(numeric_only=True).reset_index()
+    st = ps[ps.method.isin(methods_static)]
+    return pd.concat([ps[~ps.method.isin(methods_static)]] + [st.assign(seed=s) for s in SEEDS])
 
 
-def seed_table(ep: pd.DataFrame) -> pd.DataFrame:
-    """Average over episodes within each (method, seed, split), then mean/std over seeds."""
-    per_seed = ep.groupby(["method", "seed", "split"]).mean(numeric_only=True).reset_index()
-    return per_seed
+def ci(x: np.ndarray) -> str:
+    x = np.asarray(x, float)
+    if len(x) < 2 or np.allclose(x, x[0]):
+        return f"{x.mean():.3f}"
+    h = stats.t.ppf(0.975, len(x) - 1) * x.std(ddof=1) / np.sqrt(len(x))
+    return f"{x.mean():.3f} ± {h:.3f}"
 
 
-def bootstrap_diff(a: np.ndarray, b: np.ndarray, n: int = 2000, seed: int = 0) -> tuple[float, float, float]:
+def wilcoxon(d: np.ndarray) -> tuple[float, float]:
+    """Two-sided p and rank-biserial effect size r in [-1, 1] (negative: Safe-Slice lower)."""
+    d = d[d != 0]
+    if len(d) == 0:
+        return 1.0, 0.0
+    rk = stats.rankdata(np.abs(d))
+    return float(stats.wilcoxon(d).pvalue), float((rk[d > 0].sum() - rk[d < 0].sum()) / rk.sum())
+
+
+def holm(p: list[float]) -> np.ndarray:
+    p = np.asarray(p); order = np.argsort(p); out = np.empty_like(p); run = 0.0
+    for i, j in enumerate(order):
+        run = max(run, min(1.0, (len(p) - i) * p[j]))
+        out[j] = run
+    return out
+
+
+def matched(ps: pd.DataFrame, family: list[str], split: str, seed: int, target: float, key: str) -> float:
+    """Metric of a family interpolated at reward `target` along its sweep (NaN if outside its range)."""
+    f = ps[(ps.split == split) & (ps.seed == seed) & ps.method.isin(family)].sort_values("reward")
+    if len(f) < 2 or not f.reward.min() <= target <= f.reward.max():
+        return np.nan
+    return float(np.interp(target, f.reward, f[key]))
+
+
+def mmd(a: np.ndarray, b: np.ndarray, n: int = 1500, seed: int = 0) -> float:
+    """Squared MMD (RBF kernel, median-heuristic bandwidth) between per-step demand vectors."""
     rng = np.random.default_rng(seed)
-    d = a - b
-    bs = [rng.choice(d, len(d)).mean() for _ in range(n)]
-    return float(d.mean()), float(np.quantile(bs, 0.025)), float(np.quantile(bs, 0.975))
+    x = np.log1p(a.reshape(-1, 3)[rng.choice(a.shape[0] * a.shape[1], n)])
+    y = np.log1p(b.reshape(-1, 3)[rng.choice(b.shape[0] * b.shape[1], n)])
+    z = np.vstack([x, y]); d2 = ((z[:, None] - z[None]) ** 2).sum(-1)
+    k = np.exp(-d2 / np.median(d2[d2 > 0]))
+    return float(k[:n, :n].mean() + k[n:, n:].mean() - 2 * k[:n, n:].mean())
 
 
 def main():
     FIG.mkdir(parents=True, exist_ok=True)
     ep = pd.read_csv(RESULTS / "episodes.csv")
-    if "detected" in ep:
-        ep["detected"] = ep["detected"].map({True: 1.0, False: 0.0, "True": 1.0, "False": 0.0})
+    ep["detected"] = ep.get("detected", pd.Series(dtype=float)).map({True: 1.0, False: 0.0, "True": 1.0, "False": 0.0})
     pooled = pd.read_csv(RESULTS / "pooled.csv")
-    ps = seed_table(ep)
     order = list(dict.fromkeys(ep["method"]))
+    static = set(ep[ep.seed == -1].method)
+    ps = per_seed(ep, static)
     md = ["# Safe-Slice - evaluation results", "",
-          "All numbers: mean ± std over 5 training seeds (static baselines have no seed). Episode = one site-day "
-          "(138 control steps of 10 min). Lower is better for violation/CVaR/worst-step; higher for utilisation/reward.", ""]
+          f"Learned methods: mean ± 95% t-interval over {len(SEEDS)} training seeds (static methods have none). "
+          "Episode = one site-day (138 control steps of 10 min). Lower is better for violation, CVaR and worst step; "
+          "higher is better for reward and best-effort share.", ""]
 
     # ---------------- main tables per split
     rows = []
     for sp in SPLITS:
-        md += [f"## {SPLIT_LABEL[sp]} (`{sp}`)", "",
-               "| Method | " + " | ".join(m[1] for m in METRICS) + " | pooled CVaR99 |",
-               "|---|" + "---|" * (len(METRICS) + 1)]
+        md += [f"## {SPLIT_LABEL[sp]} (`{sp}`)", "", "| Method | " + " | ".join(m[1] for m in METRICS) +
+               " | pooled CVaR99 |", "|---|" + "---|" * (len(METRICS) + 1)]
         for m in order:
             s = ps[(ps.method == m) & (ps.split == sp)]
             pl = pooled[(pooled.method == m) & (pooled.split == sp)]
-            cells = [ms(s[k]) for k, _, _ in METRICS]
-            name = f"**{m}**" if m == HL else m
-            md.append(f"| {name} | " + " | ".join(cells) + f" | {ms(pl['pooled_cvar99'])} |")
-            rows.append({"method": m, "split": sp, **{k: s[k].mean() for k, _, _ in METRICS},
-                         **{k + "_std": s[k].std(ddof=0) for k, _, _ in METRICS},
+            name = f"**{m}**" if m == SAFE_SLICE else m
+            md.append(f"| {name} | " + " | ".join(ci(s[k]) for k, _ in METRICS) + f" | {ci(pl['pooled_cvar99'])} |")
+            rows.append({"method": m, "split": sp, **{k: s[k].mean() for k, _ in METRICS},
+                         **{k + "_std": s[k].std(ddof=1) if len(s) > 1 else 0.0 for k, _ in METRICS},
                          "pooled_cvar99": pl["pooled_cvar99"].mean()})
         md.append("")
     summ = pd.DataFrame(rows)
     summ.to_csv(RESULTS / "summary.csv", index=False)
 
-    # ---------------- shift degradation + surge
-    md += ["## Degradation under shift (violation rate, shifted − in-distribution)", "",
-           "| Method | " + " | ".join(SPLIT_LABEL[s] for s in SPLITS[1:]) + " |", "|---|---|---|---|"]
+    # ---------------- significance: Safe-Slice vs every method, paired over seeds
+    md += ["## Paired tests: Safe-Slice minus method (seed-level, n = %d)" % len(SEEDS), "",
+           f"Wilcoxon signed-rank over seeds, Holm-corrected within each split and metric over the {len(PRIMARY)} "
+           "planned comparisons; r = rank-biserial effect size (−1: Safe-Slice lower on every seed).", "",
+           "| Method | Split | Δ violation | p (Holm) | r | Δ CVaR95 | p (Holm) | r | Δ reward |", "|---|---|---|---|---|---|---|---|---|"]
+    tests = []
+    for m in [m for m in PRIMARY if m in order]:
+        for sp in SPLITS:
+            J = ps[(ps.method == SAFE_SLICE) & (ps.split == sp)].merge(
+                ps[(ps.method == m) & (ps.split == sp)], on="seed", suffixes=("_a", "_b"))
+            row = {"method": m, "split": sp}
+            for k in ["viol_rate", "cvar95_cost", "reward"]:
+                d = (J[k + "_a"] - J[k + "_b"]).to_numpy()
+                row[k], (row[k + "_p"], row[k + "_r"]) = d.mean(), wilcoxon(d)
+            tests.append(row)
+    T = pd.DataFrame(tests)
+    for k in ["viol_rate", "cvar95_cost"]:
+        T[k + "_ph"] = T.groupby("split")[k + "_p"].transform(lambda p: holm(p.tolist()))
+    T.to_csv(RESULTS / "tests.csv", index=False)
+    for _, r in T.iterrows():
+        md.append(f"| {r.method} | {r.split} | {r.viol_rate:+.4f} | {r.viol_rate_ph:.3g} | {r.viol_rate_r:+.2f} | "
+                  f"{r.cvar95_cost:+.4f} | {r.cvar95_cost_ph:.3g} | {r.cvar95_cost_r:+.2f} | {r.reward:+.4f} |")
+    md.append("")
+
+    # ---------------- matched-reward comparison
+    md += ["## Matched-reward comparison", "",
+           "Each family's violation rate and CVaR95 interpolated at Safe-Slice's own reward (per seed). "
+           "'–' = Safe-Slice's reward is outside the family's swept range.", "",
+           "| Split | Safe-Slice reward | Safe-Slice viol. / CVaR95 | " +
+           " | ".join(f"{f} viol. / CVaR95" for f in FAMILIES) + " |", "|---|---|---|" + "---|" * len(FAMILIES)]
+    for sp in SPLITS:
+        ss = ps[(ps.method == SAFE_SLICE) & (ps.split == sp)].set_index("seed")
+        cells = []
+        for fam in FAMILIES.values():
+            v = [matched(ps, fam, sp, s, ss.loc[s, "reward"], "viol_rate") for s in ss.index]
+            c = [matched(ps, fam, sp, s, ss.loc[s, "reward"], "cvar95_cost") for s in ss.index]
+            ok = ~np.isnan(v)
+            cells.append(f"{np.mean(np.array(v)[ok]):.3f} / {np.mean(np.array(c)[ok]):.3f} ({ok.sum()} seeds)"
+                         if ok.any() else "–")
+        md.append(f"| {sp} | {ss.reward.mean():.3f} | {ss.viol_rate.mean():.3f} / {ss.cvar95_cost.mean():.3f} | "
+                  + " | ".join(cells) + " |")
+    md.append("")
+
+    # ---------------- shift severity and degradation
+    S = load_splits()
+    sev = {sp: mmd(S["id_test"], S[sp]) for sp in ["temporal_shift", "spatial_shift"]}
+    md += ["## Shift severity and degradation", "",
+           "Severity = squared MMD between per-step demand of the shifted split and the in-distribution test split. "
+           "Degradation = shifted minus in-distribution violation rate (seed means).", "",
+           "| Method | " + " | ".join(f"{SPLIT_LABEL[s]}" + (f" (MMD² {sev[s]:.3f})" if s in sev else "")
+                                  for s in SPLITS[1:]) + " |", "|---|---|---|---|"]
     for m in order:
         base = summ[(summ.method == m) & (summ.split == "id_test")]["viol_rate"].item()
         md.append(f"| {m} | " + " | ".join(
             f"{summ[(summ.method == m) & (summ.split == s)]['viol_rate'].item() - base:+.3f}" for s in SPLITS[1:]) + " |")
     md.append("")
+
+    # ---------------- surge window
     su = ep[ep.split == "surge"]
     md += ["## Abrupt surge: behaviour inside the surge window", "",
-           "| Method | violation rate in surge (surged slice) | recovery time (min) | CVaR95 in surge | surges detected | detection delay (min) |",
-           "|---|---|---|---|---|---|"]
+           "| Method | violation rate in surge (surged slice) | recovery time (min) | CVaR95 in surge | surges detected | "
+           "detection delay (min) |", "|---|---|---|---|---|---|"]
     for m in order:
         s = su[su.method == m].groupby("seed").mean(numeric_only=True)
-        has = "detected" in s and s["detected"].notna().any()
-        dd = ms(s["detect_delay_min"]) if has else "–"
-        dt = ms(s["detected"].astype(float)) if has else "–"
-        md.append(f"| {m} | {ms(s['surge_viol_rate'])} | {ms(s['recovery_min'])} | {ms(s['surge_cvar95'])} | {dt} | {dd} |")
+        has = s["detected"].notna().any()
+        md.append(f"| {m} | {ci(s['surge_viol_rate'])} | {ci(s['recovery_min'])} | {ci(s['surge_cvar95'])} | "
+                  f"{ci(s['detected']) if has else '–'} | {ci(s['detect_delay_min']) if has else '–'} |")
     md.append("")
-    idt = ep[(ep.split == "id_test") & ep.alarm_t.notna()] if "alarm_t" in ep else pd.DataFrame()
+    idt = ep[(ep.split == "id_test") & ep.alarm_t.notna()]
     if len(idt):
         fa = idt.groupby("method").apply(lambda g: (g.alarm_t >= 0).mean(), include_groups=False)
-        md += ["Shift-detector false-alarm rate on in-distribution test episodes (fraction of episodes with any alarm): " +
-               ", ".join(f"{k}: {v:.2f}" for k, v in fa.items()), ""]
+        md += ["Shift-detector false-alarm rate on in-distribution test episodes (fraction of episodes with any "
+               "alarm): " + ", ".join(f"{k}: {v:.2f}" for k, v in fa.items()), ""]
 
-    # ---------------- significance: Safe-Slice vs strongest baselines (paired by seed+episode)
-    md += ["## Paired comparison: Safe-Slice (rule planner) minus baseline", "",
-           "Difference in per-episode metric, paired on the same episode and seed; 95% bootstrap CI.", "",
-           "| Baseline | Split | Δ violation rate [95% CI] | Δ CVaR95 [95% CI] | Δ utilisation [95% CI] |", "|---|---|---|---|---|"]
-    for b in ["cvar_ppo (allocator only)", "ppo_lag (avg-cost)", "safeslice_like [5]", "priority heuristic"]:
-        for sp in SPLITS:
-            A = ep[(ep.method == HL) & (ep.split == sp)]
-            Bd = ep[(ep.method == b) & (ep.split == sp)]
-            if Bd.seed.iloc[0] == -1:   # static baseline: same for every seed
-                Bd = pd.concat([Bd.assign(seed=s) for s in SEEDS])
-            J = A.merge(Bd, on=["seed", "episode"], suffixes=("_a", "_b"))
-            cells = []
-            for k in ["viol_rate", "cvar95_cost", "util"]:
-                d, lo, hi = bootstrap_diff(J[k + "_a"].to_numpy(), J[k + "_b"].to_numpy())
-                cells.append(f"{d:+.3f} [{lo:+.3f}, {hi:+.3f}]")
-            md.append(f"| {b} | {sp} | " + " | ".join(cells) + " |")
-    md.append("")
-
-    # ---------------- LLM subset
-    llm_path = RESULTS / "llm_episodes.csv"
-    if llm_path.exists():
-        le = pd.read_csv(llm_path)
-        n_ep = le.groupby("split").episode.nunique().to_dict()
-        model = le["llm_model"].dropna().iloc[0] if "llm_model" in le else "?"
-        md += [f"## LLM-in-the-loop evaluation (real Groq API calls, `{model}`)", "",
-               f"Fixed random subset of episodes per split ({n_ep}); seed-0 allocators; every method runs on exactly "
-               "the same episodes. Every LLM decision is a real API response (results/llm_episodes_decisions.jsonl, "
-               "raw responses in results/llm_cache.jsonl).", ""]
-        for sp in SPLITS:
-            md += [f"**{SPLIT_LABEL[sp]}**", "", "| Method | violation rate | CVaR95 | worst step | utilisation | "
-                   "infeasible proposals | LLM calls/episode | decision p50 (ms) | decision p95 (ms) | decision max (ms) |",
-                   "|---|---|---|---|---|---|---|---|---|---|"]
-            g = le[le.split == sp].groupby("method", sort=False).mean(numeric_only=True)
-            for m, r in g.iterrows():
-                md.append(f"| {m} | {r.viol_rate:.3f} | {r.cvar95_cost:.3f} | {r.max_cost:.3f} | {r.util:.3f} | "
-                          f"{r.infeasible_proposals:.3f} | {r.llm_calls:.1f} | {r.dec_ms_p50:.2f} | {r.dec_ms_p95:.1f} | {r.dec_ms_max:.0f} |")
-            md.append("")
-        dec = RESULTS / "llm_episodes_decisions.jsonl"
-        if dec.exists():
-            recs = [json.loads(l) for l in dec.read_text(encoding="utf-8").splitlines() if l.strip()]
-            lat = np.array([r["llm_latency"] for r in recs if r.get("llm_latency", 0) > 0])
-            cache = RESULTS / "llm_cache.jsonl"
-            if cache.exists():
-                cr = [json.loads(l) for l in cache.read_text(encoding="utf-8").splitlines() if l.strip()]
-                bad = sum("_error" in r["out"] for r in cr)
-                md += [f"Invalid LLM outputs (JSON failed twice; the controller kept its previous decision): {bad} of "
-                       f"{len(cr)} calls. Tokens used: {sum(r.get('tokens', 0) for r in cr):,}.", ""]
-            if len(lat):
-                md += [f"LLM call latency over {len(lat)} calls: median {np.median(lat):.2f} s, p95 "
-                       f"{np.quantile(lat, 0.95):.2f} s, max {lat.max():.2f} s (control step = 600 s).", ""]
-
+    md += llm_section()
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
     print("wrote", RESULTS / "summary.md")
 
     fig_training()
     fig_main(summ, order)
-    fig_tradeoff(summ, order)
+    fig_pareto(ps)
     fig_surge_example()
-    if llm_path.exists():
-        fig_llm(pd.read_csv(llm_path))
+    if (RESULTS / "llm_episodes.csv").exists():
+        fig_llm(pd.read_csv(RESULTS / "llm_episodes.csv"))
     print("figures in", FIG)
+
+
+def llm_section() -> list[str]:
+    path = RESULTS / "llm_episodes.csv"
+    if not path.exists():
+        return []
+    allb = pd.read_csv(path)
+    le = allb[allb.batch == allb.batch.max()]   # main LLM table: the largest batch (all methods paired)
+    model = le["llm_model"].dropna().iloc[0] if "llm_model" in le else "?"
+    md = [f"## LLM-in-the-loop evaluation (real API calls, `{model}`)", "",
+          f"Episodes per split: {le.groupby('split').episode.nunique().to_dict()}; seeds: "
+          f"{sorted(le.seed.unique().tolist())}. Methods are run on the same fixed episode subset (column n = episodes); "
+          "decision time counts the API latency, not the free-tier pacing waits. Raw responses: "
+          "results/llm_cache.jsonl; every decision: results/llm_episodes_decisions.jsonl.", ""]
+    for sp in SPLITS:
+        md += [f"**{SPLIT_LABEL[sp]}**", "", "| Method | n | violation rate | CVaR95 | worst step | reward | "
+               "LLM calls/episode | decision p50 (ms) | decision p95 (ms) | decision max (ms) |",
+               "|---|---|---|---|---|---|---|---|---|---|"]
+        x = le[le.split == sp]
+        g = x.groupby("method", sort=False).mean(numeric_only=True).join(x.groupby("method").size().rename("n"))
+        for m, r in g.iterrows():
+            md.append(f"| {m} | {r.n} | {r.viol_rate:.3f} | {r.cvar95_cost:.3f} | {r.max_cost:.3f} | {r.reward:.3f} | "
+                      f"{r.llm_calls:.1f} | {r.dec_ms_p50:.2f} | {r.dec_ms_p95:.1f} | {r.dec_ms_max:.0f} |")
+        md.append("")
+    a, b = le[le.method == "Safe-Slice (LLM planner)"], le[le.method == SAFE_SLICE]
+    J = a.merge(b, on=["split", "episode"], suffixes=("_llm", "_rule"))
+    if len(J):
+        md += [f"Paired over the same {len(J)} episodes, LLM planner minus rule planner: " + ", ".join(
+            f"{lab} {(J[k + '_llm'] - J[k + '_rule']).mean():+.4f} (Wilcoxon p = "
+            f"{wilcoxon((J[k + '_llm'] - J[k + '_rule']).to_numpy())[0]:.3g})"
+            for k, lab in [("viol_rate", "violation"), ("cvar95_cost", "CVaR95"), ("reward", "reward")]) + ".", ""]
+    o = allb[allb.method == "LLM-only [1],[2] (no verifier)"]
+    if len(o):  # LLM-only vs the other methods run in the same batch (same episodes and noise)
+        J = o[["split", "episode", "batch"]].merge(allb, on=["split", "episode", "batch"]).groupby("method").mean(numeric_only=True)
+        md += [f"Same {len(o)} episode(s) as LLM-only: " + "; ".join(
+            f"{m} viol {J.loc[m, 'viol_rate']:.3f} / CVaR95 {J.loc[m, 'cvar95_cost']:.3f} / reward {J.loc[m, 'reward']:.3f}"
+            for m in ["LLM-only [1],[2] (no verifier)", SAFE_SLICE, "heuristic (m=2.0)", "heuristic (m=1.0)",
+                      "ppo", "oracle (perfect forecast)"] if m in J.index) + ".", ""]
+    dec, cache = RESULTS / "llm_episodes_decisions.jsonl", RESULTS / "llm_cache.jsonl"
+    if dec.exists():
+        recs = [json.loads(l) for l in dec.read_text(encoding="utf-8").splitlines() if l.strip()]
+        lat = np.array([r["llm_latency"] for r in recs if r.get("llm_latency", 0) > 0])
+        if cache.exists():
+            cr = [json.loads(l) for l in cache.read_text(encoding="utf-8").splitlines() if l.strip()]
+            md += [f"Invalid LLM outputs (JSON failed twice; previous decision kept): "
+                   f"{sum('_error' in r['out'] for r in cr)} of {len(cr)} calls. "
+                   f"Tokens: {sum(r.get('tokens', 0) for r in cr):,}.", ""]
+        if len(lat):
+            md += [f"LLM call latency over {len(lat)} calls: median {np.median(lat):.2f} s, p95 "
+                   f"{np.quantile(lat, 0.95):.2f} s, max {lat.max():.2f} s (control step = 600 s).", ""]
+    return md
 
 
 def fig_training():
     from safeslice.common import ALGOS
-    algos = [("ppo", "PPO"), ("ppo_lag", f"PPO-Lagrangian, E[c] ≤ {ALGOS['ppo_lag'].limit}"),
-             ("ppo_cvar", f"CVaR-PPO nominal, κ = {ALGOS['ppo_cvar'].limit}"),
-             ("ppo_cvar_cons", f"CVaR-PPO conservative, κ = {ALGOS['ppo_cvar_cons'].limit}"),
-             ("safeslice_ppo", "PPO + sigmoid shaping [5]")]
+    algos = ["ppo", "ppo_lag", "ppo_cvar_0.15", "ppo_cvar", "ppo_cvar_cons", "safeslice_ppo"]
     fig, axes = plt.subplots(1, 3, figsize=(11, 3.2))
-    for j, (key, lab) in enumerate(algos):
-        logs = []
-        for s in SEEDS:
-            p = RUNS / key / f"seed{s}" / "train_log.jsonl"
-            if p.exists():
-                logs.append(pd.read_json(p, lines=True))
+    for j, key in enumerate(algos):
+        logs = [pd.read_json(p, lines=True) for s in SEEDS if (p := RUNS / key / f"seed{s}" / "train_log.jsonl").exists()]
         if not logs:
             continue
+        a = ALGOS[key]
+        lab = key + (f" ({a.constraint} ≤ {a.limit})" if a.constraint != "none" else "")
         df = pd.concat(logs).groupby("update")
         for ax, k, t in zip(axes, ["reward", "cvar95", "viol_rate"],
                             ["Reward per step", "CVaR95 of step SLA shortfall", "SLA violation rate"]):
             m = df[k].mean().rolling(10, min_periods=1).mean()
             sd = df[k].std().rolling(10, min_periods=1).mean()
             x = df["steps"].mean() / 1e6
-            ax.plot(x, m, color=C[j], lw=2, label=lab)
-            ax.fill_between(x, m - sd, m + sd, color=C[j], alpha=0.12, lw=0)
+            ax.plot(x, m, color=C[j], lw=1.6, label=lab)
+            ax.fill_between(x, m - sd, m + sd, color=C[j], alpha=0.10, lw=0)
             ax.set_title(t, color=INK, fontsize=9, loc="left")
             ax.set_xlabel("environment steps (millions)")
-    axes[0].legend(fontsize=7.5, loc="lower right")
-    fig.suptitle("Training curves (mean ± std over 5 seeds, stochastic policy)", x=0.01, ha="left", color=INK)
+    axes[0].legend(fontsize=6.5, loc="lower right")
+    fig.suptitle(f"Training curves (mean ± std over {len(SEEDS)} seeds, stochastic policy)", x=0.01, ha="left", color=INK)
     fig.tight_layout()
     fig.savefig(FIG / "training_curves.png"); plt.close(fig)
 
@@ -203,69 +292,53 @@ def fig_training():
 def fig_main(summ, order):
     for metric, title in [("viol_rate", "SLA violation rate (lower is better)"),
                           ("cvar95_cost", "CVaR95 of per-step SLA shortfall (lower is better)"),
-                          ("util", "Utilisation (higher is better)")]:
-        fig, axes = plt.subplots(1, 4, figsize=(12, 4.2), sharey=True)
+                          ("reward", "Reward (higher is better)")]:
+        fig, axes = plt.subplots(1, 4, figsize=(12, 5.4), sharey=True)
         y = np.arange(len(order))[::-1]
         for ax, sp in zip(axes, SPLITS):
             s = summ[summ.split == sp].set_index("method").loc[order]
-            col = [C[0] if m.startswith("Safe-Slice") else GREY for m in order]
+            col = [C[0] if m == SAFE_SLICE else (C[3] if m.startswith("abl") else GREY) for m in order]
             ax.barh(y, s[metric], xerr=s[metric + "_std"], color=col, height=0.62, edgecolor="white", lw=2,
                     error_kw={"ecolor": INK2, "lw": 0.8, "capsize": 0})
             ax.set_title(SPLIT_LABEL[sp], fontsize=8.5, color=INK, loc="left")
             ax.grid(axis="y", visible=False)
-        axes[0].set_yticks(y, order, fontsize=7.5)
+        axes[0].set_yticks(y, order, fontsize=7)
         fig.suptitle(title, x=0.01, ha="left", color=INK)
         fig.tight_layout()
         fig.savefig(FIG / f"main_{metric}.png"); plt.close(fig)
 
 
-def fig_tradeoff(summ, order):
-    """Reward (served traffic + best-effort value) vs tail risk, key methods only."""
-    show = [(HL, C[0], "o"), ("cvar_ppo (allocator only)", C[1], "s"), ("ppo_lag (avg-cost)", C[2], "D"),
-            ("priority heuristic", GREY, "^")]
-    fig, axes = plt.subplots(1, 4, figsize=(12, 3.4))
-    for ax, sp in zip(axes, SPLITS):
-        s = summ[summ.split == sp].set_index("method")
-        for m, col, mk in show:
-            ax.errorbar(s.loc[m, "cvar95_cost"], s.loc[m, "reward"], xerr=s.loc[m, "cvar95_cost_std"],
-                        yerr=s.loc[m, "reward_std"], fmt=mk, ms=8, color=col, mec="white", mew=1.5,
-                        ecolor=col, elinewidth=1, label=m)
-        ax.set_title(SPLIT_LABEL[sp], fontsize=8.5, color=INK, loc="left")
-        ax.set_xlabel("CVaR95 of SLA shortfall (lower is better)")
-    axes[0].set_ylabel("reward per step (higher is better)")
-    axes[0].legend(fontsize=7, loc="lower right")
-    fig.suptitle("Efficiency vs tail risk (mean ± std over 5 seeds)", x=0.01, ha="left", color=INK)
+def fig_pareto(ps):
+    """Violation rate and CVaR95 against reward: families as sweeps, Safe-Slice and ablations as points."""
+    g = ps.groupby(["method", "split"]).mean(numeric_only=True).reset_index()
+    fig, axes = plt.subplots(2, 4, figsize=(15, 6.6))
+    for col, sp in enumerate(SPLITS):
+        s = g[g.split == sp].set_index("method")
+        for row, k in enumerate(["viol_rate", "cvar95_cost"]):
+            ax = axes[row, col]
+            for j, (fam, ms) in enumerate(FAMILIES.items()):
+                f = s.loc[[m for m in ms if m in s.index]].sort_values("reward")
+                ax.plot(f.reward, f[k], "-o", color=[GREY, C[2], C[1]][j], ms=4, lw=1.4, label=fam)
+            for m, mk, c in [(SAFE_SLICE, "o", C[0]), ("abl: no verifier", "s", C[3]),
+                             ("abl: shrink instead of defer", "D", C[6]), ("oracle (perfect forecast)", "*", INK)]:
+                if m in s.index:
+                    ax.plot(s.loc[m, "reward"], s.loc[m, k], mk, color=c, ms=10 if mk != "*" else 12, mec="white",
+                            label=m)
+            ax.set_title(f"{SPLIT_LABEL[sp]}", fontsize=8.5, color=INK, loc="left")
+            if row == 1:
+                ax.set_xlabel("reward (higher = less over-reservation)")
+        axes[0, 0].set_ylabel("SLA violation rate"); axes[1, 0].set_ylabel("CVaR95 of SLA shortfall")
+    axes[0, 0].legend(fontsize=6.5, loc="upper left")
+    fig.suptitle(f"Efficiency vs risk (seed means, {len(SEEDS)} seeds): lower-right is better", x=0.01, ha="left",
+                 color=INK)
     fig.tight_layout()
-    fig.savefig(FIG / "tradeoff.png"); plt.close(fig)
-
-
-def fig_llm(le: pd.DataFrame):
-    """LLM-in-the-loop subset: violation rate and per-decision p95 latency per method."""
-    show = ["LLM-only [1],[2] (no verifier)", "abl: LLM planner, no verifier", "priority heuristic",
-            "cvar_ppo (allocator only)", "Safe-Slice (rule planner)", "Safe-Slice (LLM planner)"]
-    show = [m for m in show if m in set(le.method)]
-    g = le.groupby(["method", "split"]).mean(numeric_only=True)
-    fig, axes = plt.subplots(1, 4, figsize=(12, 3.2), sharey=True)
-    y = np.arange(len(show))[::-1]
-    for ax, sp in zip(axes, SPLITS):
-        v = [g.loc[(m, sp), "viol_rate"] if (m, sp) in g.index else np.nan for m in show]
-        col = [C[0] if m.startswith("Safe-Slice (LLM") else (C[1] if m.startswith("LLM-only") else GREY) for m in show]
-        ax.barh(y, v, color=col, height=0.62, edgecolor="white", lw=2)
-        for yi, vi in zip(y, v):
-            ax.text(vi, yi, f" {vi:.3f}", va="center", fontsize=7, color=INK2)
-        ax.set_title(SPLIT_LABEL[sp], fontsize=8.5, color=INK, loc="left")
-        ax.grid(axis="y", visible=False)
-    axes[0].set_yticks(y, show, fontsize=7.5)
-    model = le["llm_model"].dropna().iloc[0].split("/")[-1] if "llm_model" in le else "LLM"
-    fig.suptitle(f"LLM in the loop (real {model} calls, same episodes for every method): SLA violation rate",
-                 x=0.01, ha="left", color=INK)
-    fig.tight_layout()
-    fig.savefig(FIG / "llm_comparison.png"); plt.close(fig)
+    fig.savefig(FIG / "pareto.png"); plt.close(fig)
 
 
 def fig_surge_example():
     """Replay one surge episode step by step for three controllers and plot the surged slice."""
     from evaluate import methods_for_seed, split_data, static_methods
+    from safeslice.common import build_safety
     from safeslice.env import SliceEnv
     cfg = EnvConfig()
     splits = load_splits()
@@ -273,7 +346,7 @@ def fig_surge_example():
     d, surge = split_data(splits, "surge")
     e = int(np.argmax((surge.k == 1) * surge.mult * (surge.length > 24)))  # a strong URLLC surge
     ms_ = {**static_methods(cfg, ver), **methods_for_seed(0, cfg, fc, ver, det)}
-    show = [("cvar_ppo (allocator only)", C[1]), ("priority heuristic", C[2]), (HL, C[0])]
+    show = [("cvar_ppo (k=0.06)", C[1]), ("heuristic (m=1.0)", C[2]), (SAFE_SLICE, C[0])]
     fig, axes = plt.subplots(2, 1, figsize=(9, 5), sharex=True, gridspec_kw={"height_ratios": [3, 1.2]})
     k = int(surge.k[e])
     for j, (name, col) in enumerate(show):
@@ -310,6 +383,31 @@ def fig_surge_example():
     axes[1].set_ylim(-0.5, len(show) - 0.5)
     fig.tight_layout()
     fig.savefig(FIG / "surge_example.png"); plt.close(fig)
+
+
+def fig_llm(le: pd.DataFrame):
+    """LLM-in-the-loop subset: violation rate per method."""
+    le = le[le.batch == le.batch.max()]   # one batch: same episodes and noise for every bar
+    show = ["LLM-only [1],[2] (no verifier)", "abl: LLM planner, no verifier", "heuristic (m=1.0)",
+            "cvar_ppo (k=0.06)", SAFE_SLICE, "Safe-Slice (LLM planner)"]
+    show = [m for m in show if m in set(le.method)]
+    g = le.groupby(["method", "split"]).mean(numeric_only=True)
+    fig, axes = plt.subplots(1, 4, figsize=(12, 3.2), sharey=True)
+    y = np.arange(len(show))[::-1]
+    for ax, sp in zip(axes, SPLITS):
+        v = [g.loc[(m, sp), "viol_rate"] if (m, sp) in g.index else np.nan for m in show]
+        col = [C[0] if m.startswith("Safe-Slice (LLM") else (C[1] if m.startswith("LLM-only") else GREY) for m in show]
+        ax.barh(y, v, color=col, height=0.62, edgecolor="white", lw=2)
+        for yi, vi in zip(y, v):
+            ax.text(vi, yi, f" {vi:.3f}", va="center", fontsize=7, color=INK2)
+        ax.set_title(SPLIT_LABEL[sp], fontsize=8.5, color=INK, loc="left")
+        ax.grid(axis="y", visible=False)
+    axes[0].set_yticks(y, show, fontsize=7.5)
+    model = le["llm_model"].dropna().iloc[0].split("/")[-1] if "llm_model" in le else "LLM"
+    fig.suptitle(f"LLM in the loop (real {model} calls, same episodes for every method): SLA violation rate",
+                 x=0.01, ha="left", color=INK)
+    fig.tight_layout()
+    fig.savefig(FIG / "llm_comparison.png"); plt.close(fig)
 
 
 if __name__ == "__main__":

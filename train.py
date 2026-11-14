@@ -1,12 +1,13 @@
-"""Train all learned allocators (5 seeds each) and the SafeSlice-like cost model.
+"""Train all learned allocators (10 seeds each, see common.ALGOS) and the SafeSlice-like cost model.
 
     python train.py                       # everything, in parallel
-    python train.py --algo ppo_cvar --seed 0 --updates 300
+    python train.py --algo ppo_cvar --seed 0 --updates 600
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 
@@ -29,10 +30,10 @@ def run_one(algo: str, seed: int, updates: int) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--algo", default="all")
+    ap.add_argument("--algo", default="all", help="all, or comma-separated names from common.ALGOS")
     ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--updates", type=int, default=300)
-    ap.add_argument("--workers", type=int, default=10)
+    ap.add_argument("--updates", type=int, default=600)
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--cost-only", action="store_true", help="only (re)fit the SafeSlice-like cost models")
     a = ap.parse_args()
     if a.cost_only:
@@ -41,7 +42,7 @@ def main():
             out = RUNS / "safeslice_ppo" / f"seed{s}"
             train_cost_model(Policy.load(out / "model.pt"), splits["train"], EnvConfig(), out / "cost_model.pt", seed=s)
         return
-    algos = list(ALGOS) if a.algo == "all" else [a.algo]
+    algos = list(ALGOS) if a.algo == "all" else a.algo.split(",")
     seeds = SEEDS if a.seed is None else [a.seed]
 
     # Calibrate and record the safety components (train/val only).

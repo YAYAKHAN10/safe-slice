@@ -9,9 +9,9 @@ literature review (gaps G1–G5):
 
 | Gap | What the code does | Where |
 |---|---|---|
-| G1 unverified agent actions | every allocation passes a verify-and-repair shield (min-norm projection onto `{x ≥ SLA floors, Σx ≤ B}`) | `safeslice/safety.py: Verifier` |
+| G1 unverified agent actions | every allocation passes a verify-and-repair shield (min-norm projection onto `{x ≥ SLA floors, Σx ≤ B}`, floors from an adaptive conformal forecast; defers to the allocator when the floors do not fit) | `safeslice/safety.py: Verifier` |
 | G2 no tail-risk control | allocator trained with a **CVaR₀.₉₅ constraint** on per-step SLA shortfall (Rockafellar–Uryasev estimate, MDMM-damped multiplier, as in CRAPO) | `safeslice/ppo.py` |
-| G3 shift not controlled | real traffic with separate **in-distribution, temporal-shift, spatial-shift and surge** test splits; shift detector (Page-Hinkley + forecast-exceedance monitor) | `data/`, `safeslice/safety.py: ShiftDetector` |
+| G3 shift not controlled | real traffic with separate **in-distribution, temporal-shift, spatial-shift and surge** test splits; shift detector (Page-Hinkley + forecast-exceedance monitor); perfect-forecast oracle | `data/`, `safeslice/safety.py: ShiftDetector` |
 | G4 agent + allocator + verifier not combined | LangGraph loop `detect → plan (LLM) → allocate (CVaR-PPO) → verify` | `safeslice/agent.py` |
 | G5 decision overhead unreported | per-decision latency (p50/p95/max) and LLM call latency are measured for every method | `safeslice/runner.py` |
 
@@ -19,76 +19,76 @@ literature review (gaps G1–G5):
 
 Telecom Italia *Big Data Challenge* Milan dataset (Harvard Dataverse, doi:10.7910/DVN/EGZHFV):
 SMS, call and internet activity per 235 m grid cell per 10 minutes. 25 days are used
-(~8.5 GB raw, aggregated on the fly to ~430 MB; raw files are deleted).
+(~8.5 GB raw, aggregated on the fly; raw files are deleted).
 
 * **Sites:** 4×4 grid blocks (≈1.5 km², a macro site) → 625 sites.
-* **Slices:** eMBB ← internet, URLLC ← calls, mMTC ← SMS. Each site's traffic is scaled so
-  that its own training-period mean load corresponds to 45/12/8 Mbps (operators provision per
-  site from history); the slice mix and daily shape still differ by site and day.
+* **Slices:** eMBB ← internet, URLLC ← calls, mMTC ← SMS. Each in-distribution site is scaled so that
+  its own training-period mean load is 45/12/8 Mbps (operators provision per site from history).
+  Unseen spatial-shift sites have no history, so they get the mean ID scaling and keep their real, higher load.
 * **Splits** (episode = one site × one day, 138 decisions of 10 min):
 
 | split | sites | days | episodes | shift |
 |---|---|---|---|---|
 | train | 64 mid-load sites | 13 weekdays, Nov 4–20 2013 | 832 | — |
-| val | same | Nov 21–22 | 128 | calibration only |
+| val | same | Nov 21–22 | 128 | calibration and design choices only |
 | id_test | same | Nov 25–29 | 320 | none |
 | temporal_shift | same | Dec 24, 25, 26, 31, Jan 1 | 320 | holiday traffic (less eMBB/URLLC, SMS bursts) |
-| spatial_shift | 24 unseen city-centre sites (top 5% load) | Nov 25–29 | 120 | different mix and shape |
+| spatial_shift | 24 unseen sites at 1.2–1.5× the mean ID load | Nov 25–29 | 120 | real overload |
 | surge | id_test episodes | — | 320 | one slice ×1.5–3 for 3–6 h at a random time |
 
 ## Simulator (`safeslice/env.py`)
 
-Three slices share B = 140 Mbps. The controller chooses the allocation **before** seeing the
-demand of the step. SLAs: eMBB ≥ 95% of demand; URLLC latency `c/(x−d) ≤ 5 ms` (M/M/1);
-mMTC backlog ≤ 24 Mb. Step cost = weighted normalised SLA shortfall ∈ [0,1]; reward =
-(served traffic + 0.5 × bandwidth left to best effort)/B, i.e. a newsvendor trade-off
-between over-reserving (wasted capacity) and under-reserving (SLA violations).
+Three slices share **B = 110 Mbps** (p95 of training total demand, so capacity binds). The controller chooses
+the allocation **before** seeing the demand of the step. SLAs: eMBB ≥ 95% of demand; URLLC latency
+`c/(x−d) ≤ 5 ms` (M/M/1); mMTC backlog ≤ 24 Mb. Step cost = weighted normalised SLA shortfall ∈ [0,1];
+reward = (served traffic + 0.5 × bandwidth left to best effort)/B, a newsvendor trade-off between
+over-reserving (wasted capacity) and under-reserving (SLA violations).
 
 ## Methods compared
 
 | method | description |
 |---|---|
-| equal split / proportional | static and demand-proportional provisioning (LLM-xApp baselines) |
-| priority heuristic | safe-by-construction rule (HORIZON-style): reserve calibrated upper forecast in priority order; no learning |
+| equal split / proportional | static and demand-proportional provisioning |
+| priority heuristic (m = 1.0–2.0) | reserve the verifier's floors with margin m, no learning |
+| oracle (perfect forecast) | reserves the exact SLA need of the true demand: floor of unavoidable violations |
 | ppo | unconstrained PPO |
-| ppo_lag (avg-cost) | PPO-Lagrangian, `E[c] ≤ 0.005` (CMDP standard) |
-| safeslice_like [5] | PPO with sigmoid risk-sensitive reward + learned cost-model safety layer (re-implementation of the idea of Nagib et al. 2025 in our simulator) |
-| cvar_ppo (allocator only) | our CVaR-constrained allocator, `CVaR₀.₉₅(c) ≤ 0.06`, no verifier |
-| **Safe-Slice (rule planner)** | full loop with a deterministic planner (all seeds, all episodes) |
-| **Safe-Slice (LLM planner)** | full loop, `openai/gpt-oss-20b` via Groq as planner (real API calls, episode subset) |
-| LLM-only [1],[2] | the LLM writes the allocation itself every hour with an in-prompt self-check, no verifier |
-| ablations | no verifier · no shift detector · average-cost allocator instead of CVaR · LLM planner without verifier |
+| ppo_lag (E[c] ≤ 0.02 … 0.001) | PPO-Lagrangian, mean-cost constraint, 4 limits |
+| cvar_ppo (κ = 0.2 … 0.035) | CVaR₀.₉₅-constrained allocator, no verifier, 5 limits |
+| safeslice_like [5] | re-implementation of Nagib et al. (SafeSlice, ICMLCN 2025): sigmoid risk reward + learned cost-model shield |
+| **Safe-Slice (rule planner)** | full loop, κ = 0.06 nominal / 0.035 conservative policy, all seeds and episodes |
+| **Safe-Slice (LLM planner)** | full loop with `openai/gpt-oss-20b` (Groq) as planner, 4 episodes per split |
+| LLM-only [1],[2] | the LLM writes the allocation every 10 min with a self-check in the prompt, no verifier (1 episode) |
+| ablations | no verifier · fixed shield (no ACI) · shrink instead of defer · no detector/planner · average-cost allocator |
 
 ## Quick start (no download or training needed)
 
-The repo already contains the processed dataset (`data/processed/slices.npz`), the trained models (`runs/`)
-and all results, so you can test straight away.
-
-**One click:** double-click `run.bat` on Windows, or run `bash run.sh` on Linux/macOS. It sets up the environment,
-runs the tests and the full evaluation, and rebuilds the results. Or step by step:
+The repo contains the processed dataset, the trained models (`runs/`), all results and the LLM response cache.
+`bash run.sh` (Linux/macOS) or `run.bat` (Windows) sets up the environment, runs the tests, re-evaluates every
+method and rebuilds the report. Step by step:
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # (bin/ on Linux/macOS)
+python -m venv .venv && .venv/bin/pip install -r requirements.txt   # (Scripts/ on Windows)
 python -m pytest -q tests      # unit tests
-python evaluate.py             # re-evaluate the saved models on every split
-python make_report.py          # rebuild results/summary.md and figures
+python evaluate.py             # all non-LLM methods, 10 seeds, all splits
+python evaluate_llm.py --per-split 4 --only "Safe-Slice (LLM planner)"                       # replays the cache
+python evaluate_llm.py --per-split 1 --splits id_test --only "LLM-only [1],[2] (no verifier)"  # replays the cache
+python make_report.py          # results/summary.md, tests.csv and figures
 ```
 
-The LLM experiments (`evaluate_llm.py`) need your own `GROQ_API_KEY` in a `.env` file. Without one, they replay
-the cached responses in `results/llm_cache.jsonl`, but only for prompts that were already run.
+The LLM commands need no API key: all 317 responses are in `results/llm_cache.jsonl`. New prompts need
+`GROQ_API_KEY` in `.env`.
 
 ## Reproduce from scratch
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # (bin/ on Linux/macOS)
-# .env needs GROQ_API_KEY=... and DATAVERSE_EMAIL=... (the dataset guestbook requires an email)
-python data/download_milan.py        # ~35 min, downloads + aggregates 25 days
+# .env needs DATAVERSE_EMAIL=... (dataset guestbook) and GROQ_API_KEY=... (only for new LLM calls)
+python data/download_milan.py        # downloads + aggregates 25 days
 python data/build_dataset.py         # builds data/processed/slices.npz
-python -m pytest -q tests            # verifier / env / detector unit tests
-python train.py --updates 600        # 5 allocators x 5 seeds (~40 min on 12 CPU cores)
-python evaluate.py                   # all non-LLM methods, all seeds, all splits
-python evaluate_llm.py               # LLM methods on 2 episodes per split (real Groq calls, cached)
-python make_report.py                # results/summary.md + results/figures/*.png
+python -m pytest -q tests
+python train.py                      # 11 configurations x 10 seeds, 600 updates (~190 s per run on an Apple M1)
+python validate_shield.py            # ACI step size and infeasible-state rule, validation data only
+python validate_detector.py          # detector parameters, validation data only
+python evaluate.py && python make_report.py
 ```
 
 ## Outputs
@@ -96,82 +96,46 @@ python make_report.py                # results/summary.md + results/figures/*.pn
 * `runs/<algo>/seed<k>/model.pt`, `train_log.jsonl` — trained allocators and training curves
 * `runs/safety_calibration.json` — forecaster quantiles and detector threshold (fit on train/val only)
 * `results/episodes.csv`, `results/pooled.csv` — every metric for every method × seed × split × episode
-* `results/llm_episodes.csv`, `results/llm_episodes_decisions.jsonl`, `results/llm_cache.jsonl` — LLM runs, every plan the LLM made, raw responses
-* `results/llm_gpt-oss-120b_partial/` — an earlier partial run with the larger model (stopped by the daily token cap)
-* `results/detector_validation.csv` — shift-detector parameter sweep on validation data
-* `results/summary.md`, `results/summary.csv`, `results/figures/` — tables and figures for the report
+* `results/tests.csv` — paired Wilcoxon tests (Holm-corrected) and effect sizes
+* `results/shield_validation.csv`, `verifier_mode_validation.csv`, `detector_validation.csv` — design choices made on validation data
+* `results/llm_episodes.csv`, `llm_episodes_decisions.jsonl`, `llm_cache.jsonl` — LLM runs, every LLM decision, raw responses
+* `results/summary.md`, `results/figures/` — all tables and figures
+* `results/archive_b140/` — superseded results of the first implementation (B = 140)
+* `paper/safeslice_phase3.tex` / `.pdf` — Phase 3 report (IEEE format); `CHANGES.md` — every change and why
 
-## Key results (full tables: `results/summary.md`)
+## Key results (full tables: `results/summary.md`, discussion: `paper/`)
 
-SLA violation rate, mean ± std over 5 seeds (all 320/320/120/320 test episodes):
+Test splits, seed means over 10 seeds — SLA violation rate / CVaR₀.₉₅ of SLA shortfall / reward:
 
-| method | in-distribution | holidays | unseen hot sites | surge |
+| method | in-distribution | holidays | unseen busy sites | surge |
 |---|---|---|---|---|
-| priority heuristic | 0.078 | 0.088 | 0.005 | 0.140 |
-| ppo (unconstrained) | 0.767 ± 0.089 | 0.710 ± 0.084 | 0.748 ± 0.121 | 0.791 ± 0.081 |
-| ppo_lag (avg-cost) | 0.076 ± 0.019 | 0.051 ± 0.010 | 0.018 ± 0.007 | 0.170 ± 0.020 |
-| safeslice_like [5] | 0.065 ± 0.018 | 0.046 ± 0.013 | 0.033 ± 0.021 | 0.204 ± 0.038 |
-| cvar_ppo (allocator only) | 0.032 ± 0.008 | 0.028 ± 0.012 | 0.006 ± 0.002 | 0.113 ± 0.008 |
-| **Safe-Slice (rule planner)** | **0.017 ± 0.002** | **0.009 ± 0.002** | **0.002 ± 0.000** | **0.088 ± 0.002** |
+| priority heuristic (m=2.0) | 0.085 / 0.043 / 0.666 | 0.028 / 0.020 / 0.597 | 0.311 / 0.130 / 0.751 | 0.187 / 0.155 / 0.691 |
+| ppo (unconstrained) | 0.830 / 0.239 / 0.743 | 0.768 / 0.245 / 0.680 | 0.847 / 0.260 / 0.803 | 0.852 / 0.300 / 0.755 |
+| ppo_lag (E[c] ≤ 0.005) | 0.110 / 0.050 / 0.702 | 0.055 / 0.032 / 0.617 | 0.351 / 0.136 / 0.783 | 0.223 / 0.150 / 0.723 |
+| cvar_ppo (κ=0.06, no verifier) | 0.087 / 0.039 / 0.665 | 0.034 / 0.019 / 0.562 | 0.325 / 0.119 / 0.754 | 0.198 / 0.137 / 0.688 |
+| safeslice_like [5] | 0.274 / 0.141 / 0.675 | 0.124 / 0.059 / 0.589 | 0.548 / 0.246 / 0.745 | 0.462 / 0.271 / 0.688 |
+| **Safe-Slice (rule planner)** | **0.081 / 0.038 / 0.659** | **0.030 / 0.018 / 0.558** | **0.314 / 0.118 / 0.748** | **0.190 / 0.136 / 0.682** |
+| oracle (perfect forecast) | 0.031 / 0.020 / 0.759 | 0.014 / 0.013 / 0.695 | 0.216 / 0.101 / 0.821 | 0.121 / 0.122 / 0.775 |
 
-What the experiments show:
-
-1. **CVaR constraint (G2).** Against the average-cost PPO-Lagrangian, the CVaR-constrained allocator cuts the
-   violation rate by 34–67% and CVaR₀.₉₅ by 25–60% across the four splits, at 3.5–5% lower reward (it reserves
-   more headroom).
-2. **Verifier (G1).** Adding the verifier and planner to the same allocator cuts violations by a further 22–68%
-   (largest on the shifted splits; paired bootstrap CIs exclude 0). The price is ~1–3% reward and a ~30–50% repair
-   rate (mostly small top-ups). The first version of the verifier's infeasible-case fallback (strict priority)
-   *hurt* mMTC badly; graceful degradation (keep URLLC, scale the others down proportionally) fixed it.
-3. **Surges are the hard case (G3).** All methods degrade under a 1.5–3× slice surge. Safe-Slice has the lowest
-   violation rate and fastest recovery (≈51 min vs 68 min for the allocator alone), but its *tail* in surges is
-   worse than the allocator alone (CVaR₀.₉₅ 0.093 vs 0.075): when total demand exceeds capacity the verifier keeps
-   URLLC whole and degrades eMBB/mMTC, concentrating shortfall in fewer, larger steps.
-4. **Shift detector.** Detects 64% of test surges, mean delay 79 min, with 14% false-alarm days (tuned on validation
-   only, `results/detector_validation.csv`). With the rule planner, reacting to an alarm (conservative policy +
-   larger margins) did **not** improve on the no-detector ablation — the planner's reaction policy matters, which is
-   what the LLM planner is evaluated on.
-5. **LLM in the loop (G4), real `gpt-oss-20b` calls, 8 episodes × 3 LLM methods, 310 API calls.**
-   * LLM-only control (the LLM writes the allocation, as in WirelessAgent/LLM-xApp) never exceeded capacity but
-     under-reserved badly: **39–57% violation rate** on every split (worse than a static equal split on 3 of 4).
-   * Using the LLM as a *planner* inside Safe-Slice (allocator + verifier act every step) gives 0–1.1% violations
-     outside surges, about the same as the rule planner (0–0.7%). Under surges the LLM planner was slightly worse
-     (10.5% vs 8.3%) on these 2 episodes — the LLM did not add measurable value over the simple rule, while costing
-     ~10 calls per episode-day.
-   * Removing the verifier under the LLM planner raises violations (1.1% → 2.9% in-distribution, 0.7% → 1.4% on
-     holidays); in the 2 surge episodes it was lower (8.7% vs 10.5%), consistent with finding 3.
-   * Malformed LLM output occurred once in 310 calls; the agent kept its previous decision.
-6. **Decision overhead (G5).** Non-LLM decisions take at most ~1.5 ms per episode-step (p95). LLM calls take median
-   0.72 s, p95 1.46 s, max 5.7 s — three orders of magnitude slower, but still far below the 10-minute control
-   interval because the planner is only called on triggers (~9–11 calls per day), not every step.
-
-## Development notes (for transparency)
-
-* Capacity (B = 140 Mbps), site size (4×4 cells), the hour-of-day forecaster and the mMTC backlog limit were chosen
-  from training-data statistics before any method was evaluated (calibrated floors must be feasible most of the time).
-* Two bugs were found and fixed during evaluation: `Policy.load` scaled actions to 100 Mbps instead of the
-  checkpoint's B; the verifier's infeasible fallback discarded the proposal. The SafeSlice-like cost models were
-  refit after the loader fix (`python train.py --cost-only`).
-* The shift detector was redesigned after its first test run showed weak surge detection; the new design and its two
-  parameters were selected on validation days with differently-seeded surges only.
+1. **Verifier.** Fewer violations than the same allocator without verifier on every split (Holm p = 0.020, all
+   10 seeds agree), at < 1% reward cost; it intervenes on 13–32% of steps.
+2. **Tail under overload.** At equal reward, the tuned heuristic matches Safe-Slice's violation rate but not its
+   tail: surge CVaR₀.₉₅ 0.155 vs 0.136 (−12%, p = 0.020), unseen busy sites 0.130 vs 0.118.
+3. **CVaR vs mean constraint.** PPO-Lagrangian saturates and cannot reach the risk-averse region; Safe-Slice beats it
+   on violations on every split (p = 0.020).
+4. **Negative results.** The shift detector (64% of surges detected, mean delay 79 min, 14% false-alarm days) and the
+   planner do not change outcomes (≤ 0.001); ACI floors equal fixed floors on test (they help under volatility shift
+   on validation). The LLM planner equals the rule planner (+0.005 violations, p = 0.063, 16 episodes). LLM-only
+   allocation violates the SLA on 56% of steps.
+5. **Decision overhead.** Allocator + verifier 0.03 ms p95; LLM API latency median 0.70 s, p95 1.15 s (317 calls,
+   0 invalid outputs).
 
 ## Honest limitations
 
-* The network is simulated (queueing-model SLAs); only the traffic is real.
-* The verifier's SLA guarantee is relative to its safety model (a calibrated 97% upper forecast):
-  capacity is always guaranteed, SLA floors only when demand stays below that forecast.
-* LLM methods were run on a fixed subset (2 episodes per split, all methods on the same episodes) with
-  `gpt-oss-20b`, because Groq's free tier caps each model at 200k tokens/day; the larger `gpt-oss-120b` ran out
-  of quota after the in-distribution split (kept as a supplementary result). The rule-planner version runs on
-  every episode and seed. LLM-subset numbers are therefore indicative, not statistically strong.
+* The network is simulated (Mbps, 10-min steps, queueing-model SLAs); only the traffic is real.
+* The verifier's SLA guarantee is relative to its forecast and holds only when its floors fit in capacity.
+* LLM results use seed 0 on a fixed subset (Groq free tier: 200k tokens/day) and are indicative.
+* The verifier's infeasible-state rule was changed after a first test run; the rule was chosen on validation
+  data with a pre-registered criterion (see `CHANGES.md`, M5b).
 * `safeslice_like [5]` is our re-implementation of the idea in our simulator, not the authors' code.
-
-## Report
-
-`report/SafeSlice_Training_and_Evaluation.docx` is the written training-and-evaluation report. It is generated
-from the result files, so it never drifts from the data:
-
-```bash
-# report/numbers.json holds every number used in the text (exported from results/)
-cd report && npm install docx@9 && node build_report.js
-```
+* `report/SafeSlice_Training_and_Evaluation.docx` describes the first implementation (B = 140, 5 seeds) and is superseded by `paper/`.

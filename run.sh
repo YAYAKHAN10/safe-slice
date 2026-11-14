@@ -9,6 +9,7 @@ cd "$(dirname "$0")"
 echo "[tests]";       .venv/bin/python -m pytest -q tests
 echo "[evaluate]";    .venv/bin/python evaluate.py
 echo "[llm + report]"
-.venv/bin/python evaluate_llm.py || echo "LLM step skipped - see README"
+.venv/bin/python evaluate_llm.py --per-split 4 --only "Safe-Slice (LLM planner)"
+.venv/bin/python evaluate_llm.py --per-split 1 --splits id_test --only "LLM-only [1],[2] (no verifier)"
 .venv/bin/python make_report.py
 echo "Done. Results: results/summary.md and results/figures/"
