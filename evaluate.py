@@ -1,10 +1,12 @@
-"""Evaluate every non-LLM method on all test splits (all 5 seeds for learned methods).
+"""Evaluate every non-LLM method on all test splits (all 10 seeds for learned methods).
 
     python evaluate.py
 
 Writes results/episodes.csv (one row per method x seed x split x episode) and
 results/pooled.csv (split-level tail metrics). LLM-based methods are evaluated by
 evaluate_llm.py on a fixed episode subset (API budget).
+
+Constrained methods are run at several limits/margins so they can be compared at equal reward.
 """
 from __future__ import annotations
 
@@ -14,52 +16,60 @@ import time
 import pandas as pd
 
 from safeslice.agent import RulePlanner, SafeSliceAgent
-from safeslice.baselines import CostModelShield, EqualSplit, PriorityHeuristic, Proportional
-from safeslice.common import RESULTS, RUNS, SEEDS, build_safety, load_splits
+from safeslice.baselines import CostModelShield, EqualSplit, Oracle, PriorityHeuristic, Proportional
+from safeslice.common import ALGOS, RESULTS, RUNS, SEEDS, build_safety, load_splits
 from safeslice.env import EnvConfig
 from safeslice.ppo import Policy
 from safeslice.runner import episode_metrics, make_surge, pooled_metrics, rollout
+from safeslice.safety import Verifier
 
 TEST_SPLITS = ["id_test", "temporal_shift", "spatial_shift", "surge"]
-
-
-def policies(seed: int, cfg: EnvConfig) -> dict:
-    return {a: Policy.load(RUNS / a / f"seed{seed}" / "model.pt", cfg.B)
-            for a in ["ppo", "ppo_lag", "ppo_cvar", "ppo_cvar_cons", "safeslice_ppo"]}
+HEURISTIC_MARGINS = [1.0, 1.25, 1.5, 2.0]
+SAFE_SLICE = "Safe-Slice (rule planner)"
 
 
 class Alloc:
     """Allocator-only controller (no verifier)."""
 
-    def __init__(self, pol, name):
-        self.pol, self.name = pol, name
+    def __init__(self, pol):
+        self.pol = pol
 
     def __call__(self, obs, env):
         return self.pol(obs)
 
 
 def methods_for_seed(seed: int, cfg: EnvConfig, fc, ver, det) -> dict:
-    P = policies(seed, cfg)
-    cvar_pair = {"nominal": P["ppo_cvar"], "conservative": P["ppo_cvar_cons"]}
+    P = {a: Policy.load(RUNS / a / f"seed{seed}" / "model.pt", cfg.B) for a in ALGOS}
+    pair = lambda a, b: {"nominal": P[a], "conservative": P[b]}
+    full = pair("ppo_cvar", "ppo_cvar_cons")
+    agent = lambda pols, v=ver, d=True, plan=True, defer=True: lambda: SafeSliceAgent(
+        pols, v, copy.deepcopy(det) if d else None, RulePlanner() if plan else None, forecaster=fc,
+        defer_infeasible=defer)
+    lim = lambda a: ALGOS[a].limit
     return {
-        # baselines
-        "ppo": lambda: Alloc(P["ppo"], "ppo"),
-        "ppo_lag (avg-cost)": lambda: Alloc(P["ppo_lag"], "ppo_lag"),
+        # baselines (each constrained family at several limits)
+        "ppo": lambda: Alloc(P["ppo"]),
+        **{f"ppo_lag (E[c]<={lim(a)})": (lambda a=a: Alloc(P[a]))
+           for a in ["ppo_lag_0.02", "ppo_lag_0.01", "ppo_lag", "ppo_lag_0.001"]},
+        **{f"cvar_ppo (k={lim(a)})": (lambda a=a: Alloc(P[a]))
+           for a in ["ppo_cvar_0.2", "ppo_cvar_0.15", "ppo_cvar_0.12", "ppo_cvar", "ppo_cvar_cons"]},
         "safeslice_like [5]": lambda: CostModelShield(P["safeslice_ppo"], RUNS / "safeslice_ppo" / f"seed{seed}" /
                                                       "cost_model.pt", cfg),
-        "cvar_ppo (allocator only)": lambda: Alloc(P["ppo_cvar"], "ppo_cvar"),
-        # Safe-Slice (rule planner) and ablations
-        "Safe-Slice (rule planner)": lambda: SafeSliceAgent(cvar_pair, ver, copy.deepcopy(det), RulePlanner()),
-        "abl: no verifier": lambda: SafeSliceAgent(cvar_pair, None, copy.deepcopy(det), RulePlanner(), forecaster=fc),
-        "abl: no shift detector": lambda: SafeSliceAgent(cvar_pair, ver, None, None),
-        "abl: avg-cost allocator": lambda: SafeSliceAgent({"nominal": P["ppo_lag"], "conservative": P["ppo_lag"]},
-                                                          ver, copy.deepcopy(det), RulePlanner()),
+        # Safe-Slice: CVaR allocators (nominal k=0.06, conservative k=0.035) + ACI verifier + detector + planner
+        SAFE_SLICE: agent(full),
+        # ablations (one component changed at a time)
+        "abl: no verifier": agent(full, v=None),
+        "abl: fixed shield (no ACI)": agent(full, v=Verifier(cfg, fc, gamma=0.0)),
+        "abl: shrink instead of defer": agent(full, defer=False),
+        "abl: no detector/planner": agent(full, d=False, plan=False),
+        "abl: avg-cost allocator": agent(pair("ppo_lag", "ppo_lag_0.001")),
     }
 
 
 def static_methods(cfg, ver) -> dict:
     return {"equal split": lambda: EqualSplit(cfg), "proportional": lambda: Proportional(cfg),
-            "priority heuristic": lambda: PriorityHeuristic(ver)}
+            **{f"heuristic (m={m})": (lambda m=m: PriorityHeuristic(ver, margin=m)) for m in HEURISTIC_MARGINS},
+            "oracle (perfect forecast)": lambda: Oracle(cfg)}
 
 
 def split_data(splits, name):
@@ -83,8 +93,8 @@ def main():
             for m in episode_metrics(r, surge):
                 rows.append({"method": method, "seed": seed, "split": sp, **m})
             pooled.append({"method": method, "seed": seed, "split": sp, **pooled_metrics(r)})
-            print(f"{method:28s} seed={seed} {sp:15s} viol={r['viol'].any(2).mean():.3f} "
-                  f"util={r['util'].mean():.3f} ({time.time() - t0:.1f}s)", flush=True)
+            print(f"{method:36s} seed={seed} {sp:15s} viol={r['viol'].any(2).mean():.3f} "
+                  f"reward={r['reward'].mean():.3f} ({time.time() - t0:.1f}s)", flush=True)
 
     for name, f in static_methods(cfg, ver).items():
         run(name, -1, f)

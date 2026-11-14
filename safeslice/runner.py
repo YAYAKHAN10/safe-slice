@@ -26,7 +26,9 @@ def rollout(controller, demands: np.ndarray, cfg: EnvConfig, episodes: np.ndarra
         controller.reset(env)
     rec = {k: [] for k in ["cost", "viol", "util", "reward", "lat_u", "repaired", "rescaled", "dec_ms", "llm_s", "idle", "flag"]}
     done = False
+    llm = getattr(controller, "llm", None) or getattr(getattr(controller, "planner", None), "llm", None)
     while not done:
+        busy0 = getattr(llm, "busy", 0.0)
         t0 = time.perf_counter()
         if is_agent:
             alloc, aux = controller.act(obs)
@@ -34,11 +36,11 @@ def rollout(controller, demands: np.ndarray, cfg: EnvConfig, episodes: np.ndarra
             llm_s = aux["llm_latency"]
         else:
             alloc, rep, llm_s = controller(obs, env), None, np.zeros(env.N)
-        wall = time.perf_counter() - t0
+        wall = time.perf_counter() - t0 - (getattr(llm, "busy", 0.0) - busy0)
         repaired = rep.repaired if rep is not None else np.zeros(env.N, bool)
-        # decision latency per episode: shared (vectorised) compute split across episodes,
-        # plus that episode's own LLM call time (if any)
-        dec_ms = ((wall - llm_s.sum()) / env.N + llm_s) * 1000
+        # decision latency per episode: shared (vectorised) compute split across episodes, plus that
+        # episode's own LLM API latency (rate-limit pacing of the free tier is not counted)
+        dec_ms = (wall / env.N + llm_s) * 1000
         obs, r, c, done, info = env.step(alloc)
         if is_agent:
             controller.observe_outcome(info, repaired)

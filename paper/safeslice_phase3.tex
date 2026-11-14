@@ -1,0 +1,502 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{../results/figures/}}
+\newcommand{\cvar}{\mathrm{CVaR}}
+\newcommand{\ssl}{\textbf{Safe-Slice}}
+
+\begin{document}
+
+\title{Safe-Slice: Verified, Tail-Risk-Constrained Agentic Bandwidth Allocation for Network Slicing under Workload Shift\\[0.3em]
+\large Phase 3 --- Implementation and Experimental Evaluation}
+
+\author{\IEEEauthorblockN{Mustafa Kashif (23i-2583) \qquad Yahya Abdul Hakeem Khan (23i-2627)}
+\IEEEauthorblockA{Department of Artificial Intelligence \& Data Science, FAST-NUCES, Islamabad, Pakistan}}
+
+\maketitle
+
+\begin{abstract}
+We implement and evaluate Safe-Slice, the controller designed in Phase~2: a shift detector and
+planner set the operating mode, a CVaR-constrained PPO allocator splits a shared capacity between
+eMBB, URLLC and mMTC slices, and a verifier projects every allocation onto SLA floors derived from an
+adaptive conformal forecast. Experiments use real Telecom Italia Milan traces (625 sites, 25 days)
+with an in-distribution test split and three shifted splits (holidays, unseen busier sites, synthetic
+demand surges), 10 training seeds per learned method, nine planned paired comparisons with Holm
+correction, a perfect-forecast oracle, constraint-limit sweeps for every learned family, and real LLM
+calls (\texttt{gpt-oss-20b}, 317 calls). Safe-Slice has fewer SLA violations than its own allocator on
+every split ($p=0.020$, all seeds agree) at a reward cost below 1\%, and under surges it reduces
+CVaR$_{0.95}$ of SLA shortfall by 12\% relative to a tuned safe heuristic of equal reward
+($0.136$ vs.\ $0.155$, $p=0.020$). A mean-cost PPO-Lagrangian cannot reach these risk-averse operating
+points. Three findings are negative and reported as such: the shift detector and planner do not shorten
+recovery, the LLM planner matches but does not improve on a three-line rule planner, and an LLM that
+allocates directly violates SLAs on 56\% of steps. Allocator and verifier decide in 0.03~ms (p95), and
+the LLM planner in 1.15~s (p95).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Network slicing, safe reinforcement learning, CVaR, runtime verification, conformal prediction, LLM agents, distribution shift
+\end{IEEEkeywords}
+
+% ======================================================================
+\section{Introduction}
+Learned slice controllers optimise expected performance, but operators are judged on SLA breaches,
+and the damaging breaches are rare, severe and concentrated in periods where traffic differs from the
+training data. Our Phase~2 review of ten recent studies~\cite{dandoush,navidan,bao,adanza,maxenti,rslaq,filali,cvarppo,nahum,comex}
+found four gaps: no per-decision verifier inside the control loop (RG1); tail-risk control that is
+rare, soft and never tested under shift (RG2); workload shift that is not a controlled variable and
+adaptation that is not triggered by detection (RG3); and decision latency and statistical rigour
+reported separately from SLA outcomes (RG4).
+
+This report delivers the Phase~3 implementation and evaluation. Our contributions are:
+\begin{enumerate}
+\item An implementation of Safe-Slice (LangGraph agent, CVaR-constrained PPO, verifier with adaptive
+conformal floors, Page--Hinkley shift detector, rule and LLM planners), with every change to the
+Phase~2 design documented and justified (Section~\ref{sec:changes}).
+\item A shift benchmark built from real operator traces, with a perfect-forecast oracle that separates
+unavoidable violations from controller errors (Section~\ref{sec:data}).
+\item A seed-level evaluation against nine baselines, constraint-limit sweeps and Pareto fronts, so
+that methods are compared at equal efficiency rather than at arbitrary operating points (Section~\ref{sec:results}).
+\item Ablations of each component, a real-LLM evaluation, a comparison with published results, and a
+discussion of each hypothesis, including the ones that were not supported (Sections~\ref{sec:ablation}--\ref{sec:discussion}).
+\end{enumerate}
+
+% ======================================================================
+\section{System Model and Method}\label{sec:method}
+
+\subsection{Environment}
+Three slices $s\in\{\mathrm{eMBB},\mathrm{URLLC},\mathrm{mMTC}\}$ share capacity $B=110$~Mbps. Every
+10~minutes the controller chooses $x\in\mathbb{R}^3_{\ge0}$, $\sum_s x_s\le B$, \emph{before} the
+step's demand $d$ is revealed; unreserved capacity serves best-effort traffic. SLAs: eMBB receives at
+least $95\%$ of its demand; URLLC latency $L=c/(x_u-d_u)\le5$~ms (M/M/1 sojourn time, $c=9$), i.e.\
+$x_u\ge d_u+1.8$~Mbps; mMTC backlog $q\le24$~Mb. The step cost $c_k\in[0,1]$ is the weighted
+($0.35/0.45/0.20$) normalised SLA shortfall, and the reward is
+$r_k=(\text{served}+0.5\cdot\text{best effort})/B$, a newsvendor trade-off between over-reservation
+(lower reward) and under-reservation (violations). An episode is one site-day: 138 decisions after a
+one-hour history window. Observed demand is the real trace with 5\% log-normal measurement noise.
+
+\subsection{Safe-Slice controller}
+The controller is a LangGraph loop \emph{detect $\to$ plan $\to$ allocate $\to$ verify}.
+
+\textbf{Shift detector.} A two-sided Page--Hinkley test~\cite{page} on standardised one-step
+innovations of $\log(d+1)$ per slice (hour-of-day normalisation from training traffic, threshold
+calibrated on validation days), plus a monitor that flags a slice whose demand exceeds the verifier's
+upper forecast far more often than its nominal 3\%.
+
+\textbf{Planner.} When a slice is flagged, the planner switches the allocator to a conservative policy and
+raises that slice's forecast margin. The \emph{rule planner} does this deterministically (margin 1.6).
+The \emph{LLM planner} receives the same context (detector state, recent violations and repairs) and
+returns a JSON plan (policy, per-slice margin in $[1,3]$, reason); invalid output keeps the previous plan.
+The planner never writes allocations.
+
+\textbf{CVaR-constrained allocator.} PPO with a Gaussian policy over four logits, mapped by softmax to
+the three slices plus best effort. It solves
+\begin{equation}
+\max_\phi\ \mathbb{E}\Big[\sum_k\gamma^k r_k\Big]\ \ \text{s.t.}\ \ \cvar_{0.95}(c_k)\le\kappa,
+\end{equation}
+with the Rockafellar--Uryasev estimate~\cite{ru} of $\cvar$ and a Lagrange multiplier damped by the
+modified differential method of multipliers (MDMM)~\cite{crapo}. Safe-Slice uses a nominal policy
+($\kappa=0.06$) and a conservative one ($\kappa=0.035$), both fixed in Phase~2.
+
+\textbf{Verifier.} Per-slice SLA floors $m$ are derived from an hour-of-day conformal upper forecast of
+next-step demand, $\hat d^{+}_s=(d_s+\epsilon_s)\exp(\mu_s q_s[h]+\theta_s)-\epsilon_s$, where $q_s[h]$
+is the 97\% quantile of one-step log growth on training traffic, $\mu_s$ the planner's margin, and
+$\theta_s$ an adaptive conformal inference (ACI) offset~\cite{aci} updated every step:
+$\theta_s\leftarrow\theta_s+\gamma(\mathbb{1}[d_s>\hat d^{+}_s]-\alpha)$, $\alpha=0.03$,
+$\gamma=0.05$. ACI keeps the long-run miss rate near $\alpha$ for any demand sequence. The proposal
+$\hat x$ is projected onto $\{x\ge m,\ \sum x\le B\}$ by a minimum-norm projection
+($x=\max(m,\hat x-\lambda)$, $\lambda$ found by bisection). When the floors do not fit
+($\sum m>B$), the verifier \emph{defers} to the allocator's proposal, scaled to capacity
+(Section~\ref{sec:changes}).
+
+\subsection{Statistical protocol}
+The unit of replication is the training seed (10 seeds). We report means with 95\% $t$-intervals over
+seeds, paired Wilcoxon signed-rank tests~\cite{wilcoxon} over seeds with Holm correction~\cite{holm}
+within each split and metric over the planned comparisons, and rank-biserial effect sizes. Because
+constrained methods trade reward for safety, each family is swept over its constraint limit and
+compared at Safe-Slice's reward by interpolation along the sweep (matched-reward comparison) and by
+Pareto fronts. Shift severity is the squared MMD (RBF kernel) between per-step demand of a shifted and
+the in-distribution split.
+
+% ======================================================================
+\section{Changes to the Phase~2 Methodology}\label{sec:changes}
+Table~\ref{tab:changes} lists every change and its reason. Changes were decided on training or
+validation data, with one exception that we disclose: the verifier's infeasible-state rule
+(\emph{defer}) was introduced after the first test results showed that the Phase~2 rule worsened
+the surge tail (CVaR$_{0.95}$ 0.155 vs.\ 0.137 for the allocator alone). To avoid tuning on test data, a
+decision rule was fixed before re-running and evaluated on validation only: adopt \emph{defer} if it
+lowers mean CVaR$_{0.95}$ under both validation surges and validation volatility while raising the
+plain-validation violation rate by at most one point. It did (surge 0.268$\to$0.221, volatility
+0.227$\to$0.177, plain 0.083$\to$0.074), and the test splits were re-run once. The previous rule is
+kept as an ablation.
+
+% Fill in the feedback received on the Phase 2 presentation, if any, as a row of Table I or a sentence here.
+
+\begin{table*}[t]
+\centering
+\caption{Changes from the Phase~2 methodology and the first implementation.}
+\label{tab:changes}
+\small
+\begin{tabular}{p{0.27\textwidth}p{0.27\textwidth}p{0.38\textwidth}}
+\toprule
+Phase 2 plan / first implementation & Phase 3 & Reason \\
+\midrule
+ns-3 + 5G-LENA, 51 PRBs, 0.5~s step & Trace-driven queueing simulator, Mbps, 10-min step & The real traces have 10-min resolution; a packet-level port is future work (Section~\ref{sec:limits}). \\
+$B=140$~Mbps & $B=110$~Mbps (p95 of training total demand) & At 140~Mbps total demand exceeded capacity on 0.3\% of test steps, so there was no contention. At 110 the oracle still fails on 1.6\% of training steps and floors exceed capacity on 14.5\%. \\
+Spatial shift: top-5\% sites, rescaled per site & Unseen sites at 1.2--1.5$\times$ mean ID load, provisioned like ID sites & Per-site rescaling cancelled the shift (0.2\% violations for every method). \\
+5 seeds, bootstrap over episodes & 10 seeds, seed-level $t$-intervals, Wilcoxon, Holm over planned comparisons & With 5 seeds a two-sided Wilcoxon test cannot go below $p=0.0625$; episode bootstrap is pseudo-replication. \\
+Single constraint limit per family & Limit sweeps: PPO-Lag $\mathbb{E}[c]\le\{0.02,0.01,0.005,0.001\}$; CVaR-PPO $\kappa\le\{0.2,0.15,0.12,0.06,0.035\}$ & Comparison at equal reward needs each family to span loose to tight. \\
+Fixed conformal floors; infeasible states: URLLC first, rest pro rata & ACI floors ($\gamma$ chosen on validation); infeasible states: defer to allocator & ACI gives coverage under shift. URLLC-first concentrated shortfall; defer chosen by a pre-registered validation rule (above). \\
+OSQP projection with step limits & Closed-form bisection projection, no step limits & Same minimum-norm solution for box-plus-budget constraints, $<0.03$~ms; step limits are not meaningful at a 10-min step. \\
+Detector-triggered fine-tuning & Detector triggers a switch to a conservative policy and higher margins & Fine-tuning needs hours of post-shift data, longer than a surge. \\
+Tried: verifier inside training & Dropped (negative result) & The shield lifts any under-reservation to the floor, so the policy gets no gradient against it; result equalled the heuristic (validation CVaR 0.091 vs.\ 0.075). \\
+Local Llama-3.1-8B planner & \texttt{gpt-oss-20b} via Groq API, cached responses & No local GPU; all 317 responses are cached so every LLM result replays without an API key. \\
+LLM-only baseline held for 60 min & Decides every 10 min & Same cadence as all other methods. \\
+B6 RSLAQ-DQN, B8 LLM+SLM guardrails & Replaced by SafeSlice-like~\cite{safeslice}; B8 not built & Time; SafeSlice-like covers reward-shaped safe DRL with a learned safety layer. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% ======================================================================
+\section{Dataset, Preprocessing and Setup}\label{sec:data}
+
+\textbf{Data.} The Telecom Italia Big Data Challenge Milan dataset~\cite{milan} (Harvard Dataverse,
+doi:10.7910/DVN/EGZHFV) gives SMS, call and internet activity per 235~m grid cell per 10~minutes. We
+use 25 days (about 8.5~GB raw).
+
+\textbf{Preprocessing.} Cells are aggregated into $4\times4$ blocks (about 1.5~km$^2$, a macro site),
+giving 625 sites. Internet maps to eMBB, calls to URLLC and SMS to mMTC. Each in-distribution site is
+scaled so that its training-period mean load is 45/12/8~Mbps, the way operators provision a site from
+its own history; the slice mix and daily shape still vary by site and day. Unseen spatial-shift sites
+have no history, so they are scaled with the mean in-distribution factor and keep their real, higher
+load. The forecaster, detector and ACI step size are fitted on training data and calibrated on
+validation days only. The allocator observes the last six demand vectors, the mMTC backlog, the
+previous allocation and a time-of-day encoding (25 features, normalised by $B$).
+
+\textbf{Splits} (Table~\ref{tab:splits}). Training, validation and in-distribution test use the same
+64 mid-load sites on disjoint days. The temporal shift uses the Christmas/New Year days (less
+eMBB/URLLC, SMS bursts). The surge split adds a $\times1.5$--$3$ step on one random slice for 3--6~h to each
+in-distribution test episode (seed 123; validation surges use seed 7).
+
+\begin{table}[t]
+\centering
+\caption{Data splits (episode = one site-day, 138 decisions).}
+\label{tab:splits}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lp{0.27\columnwidth}p{0.33\columnwidth}r@{}}
+\toprule
+Split & Sites & Days & Ep. \\
+\midrule
+train & 64 mid-load & 13 weekdays, Nov 4--20, 2013 & 832 \\
+val & same & Nov 21--22 & 128 \\
+id\_test & same & Nov 25--29 & 320 \\
+temporal\_shift & same & Dec 24--26, Dec 31, Jan 1 & 320 \\
+spatial\_shift & 24 unseen, 1.2--1.5$\times$ ID load & Nov 25--29 & 120 \\
+surge & id\_test + 3--6 h surge & Nov 25--29 & 320 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Training.} All learned methods use the same network (two 64-unit tanh layers for the policy and
+for separate reward and cost critics), 32 parallel episodes, 600 PPO updates (2.65~M environment steps),
+learning rate $3\cdot10^{-4}$, $\gamma=0.99$, GAE $\lambda=0.95$, clip 0.2, 8 epochs, minibatch 1024;
+multiplier learning rate 0.2 and MDMM damping 2.0. Eleven configurations $\times$ 10 seeds = 110 runs,
+about 190~s each on an Apple M1 CPU. Training curves are in Fig.~\ref{fig:training}.
+
+\textbf{Reproducibility.} Code, split hashes, training logs, all per-episode results and the LLM
+response cache are in the project repository; \texttt{make\_report.py} regenerates every table and
+figure.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{training_curves.png}
+\caption{Training curves (mean $\pm$ std over 10 seeds). Unconstrained PPO maximises reward and violates the SLA on about 80\% of steps; the constrained policies trade reward for violations according to their limit.}
+\label{fig:training}
+\end{figure*}
+
+% ======================================================================
+\section{Baselines}\label{sec:baselines}
+All methods run on the same episodes, noise and seeds.
+\textbf{Equal split} and \textbf{proportional} (to last demand) are static references.
+The \textbf{priority heuristic} reserves the verifier's floors from scratch with margin
+$m\in\{1.0,1.25,1.5,2.0\}$ (no learning); it is the strongest simple safe baseline.
+\textbf{PPO} is unconstrained.
+\textbf{PPO-Lagrangian} is the standard mean-cost CMDP method~\cite{saferl} (four limits).
+\textbf{CVaR-PPO} is the tail-constrained allocator without verifier or planner, following~\cite{cvarppo} (five limits).
+\textbf{SafeSlice-like} re-implements the idea of~\cite{safeslice} in our simulator: sigmoid
+risk-shaped reward plus a learned cost model that vetoes risky actions.
+The \textbf{oracle} reserves exactly the SLA need of the true demand of each step (URLLC first if it does not fit),
+which gives the floor of unavoidable violations.
+\textbf{LLM-only} (WirelessAgent-style~\cite{wirelessagent}) lets the LLM write the allocation every
+10~minutes with a self-check in the prompt and no verifier.
+
+Metrics: SLA violation rate (fraction of steps with any slice in violation), CVaR$_{0.95}$ of step
+shortfall (mean of the worst 5\% of steps, per episode), worst-step shortfall, reward, best-effort share,
+verifier repair rate, decision latency, and inside surge windows the surged slice's violation rate,
+recovery time, and detection delay.
+
+% ======================================================================
+\section{Results}\label{sec:results}
+
+\begin{table*}[t]
+\centering
+\caption{Test results: SLA violation rate / CVaR$_{0.95}$ of SLA shortfall / reward (seed means; learned methods over 10 seeds, 95\% CI half-widths $\le0.056$ for violations and $\le0.025$ for CVaR, full tables in the repository). Lower is better for the first two, higher for reward.}
+\label{tab:main}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Method & In-distribution & Holidays (temporal) & Unseen busy sites (spatial) & Surge \\
+\midrule
+Equal split & 0.558 / 0.137 / 0.462 & 0.303 / 0.069 / 0.385 & 0.676 / 0.182 / 0.550 & 0.578 / 0.207 / 0.479 \\
+Proportional & 0.330 / 0.418 / 0.552 & 0.234 / 0.370 / 0.421 & 0.600 / 0.398 / 0.677 & 0.456 / 0.442 / 0.584 \\
+Priority heuristic, $m=1.0$ & 0.148 / 0.062 / 0.710 & 0.105 / 0.050 / 0.656 & 0.357 / 0.138 / 0.782 & 0.242 / 0.164 / 0.729 \\
+Priority heuristic, $m=2.0$ & 0.085 / 0.043 / 0.666 & 0.028 / 0.020 / 0.597 & 0.311 / 0.130 / 0.751 & 0.187 / 0.155 / 0.691 \\
+PPO & 0.830 / 0.239 / 0.743 & 0.768 / 0.245 / 0.680 & 0.847 / 0.260 / 0.803 & 0.852 / 0.300 / 0.755 \\
+PPO-Lagrangian, $\mathbb{E}[c]\le0.005$ & 0.110 / 0.050 / 0.702 & 0.055 / 0.032 / 0.617 & 0.351 / 0.136 / 0.783 & 0.223 / 0.150 / 0.723 \\
+CVaR-PPO, $\kappa=0.06$ (no verifier) & 0.087 / 0.039 / 0.665 & 0.034 / 0.019 / 0.562 & 0.325 / 0.119 / 0.754 & 0.198 / 0.137 / 0.688 \\
+SafeSlice-like~\cite{safeslice} & 0.274 / 0.141 / 0.675 & 0.124 / 0.059 / 0.589 & 0.548 / 0.246 / 0.745 & 0.462 / 0.271 / 0.688 \\
+\ssl{} (rule planner) & 0.081 / 0.038 / 0.659 & 0.030 / 0.018 / 0.558 & 0.314 / 0.118 / 0.748 & 0.190 / 0.136 / 0.682 \\
+\midrule
+Oracle (perfect forecast) & 0.031 / 0.020 / 0.759 & 0.014 / 0.013 / 0.695 & 0.216 / 0.101 / 0.821 & 0.121 / 0.122 / 0.775 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textbf{Main results} (Table~\ref{tab:main}, Fig.~\ref{fig:cvar}). Unconstrained PPO achieves high
+reward by under-reserving and violates the SLA on 77--85\% of steps; equal and proportional splits are
+poor on every split. Safe-Slice, CVaR-PPO with tight limits and the heuristic with $m=2.0$ form the
+low-risk group: on the shifted splits the heuristic has slightly fewer violations (by 0.2--0.4 points)
+and CVaR-PPO with $\kappa=0.035$ a marginally lower CVaR (by $\le0.002$). All of them sit at the
+risk-averse end of the reward axis, so absolute numbers alone do not rank them. Two comparisons control
+for this.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{pareto.png}
+\caption{Efficiency vs.\ risk (seed means). Each line is one family swept over its constraint limit or margin; lower-right is better. Safe-Slice (blue circle) lies on the CVaR-PPO front. PPO-Lagrangian (green) cannot reach the risk-averse region: its tightest limits saturate the multiplier. Under the surge and on unseen busy sites, Safe-Slice's CVaR is below the heuristic curve at equal reward, while the Phase~2 ``shrink'' verifier (purple diamond) falls back onto it.}
+\label{fig:pareto}
+\end{figure*}
+
+\textbf{Pareto fronts} (Fig.~\ref{fig:pareto}). In violation rate the priority heuristic is a strong
+front: at Safe-Slice's reward it reaches a similar violation rate (matched-reward interpolation:
+in-distribution 0.090 vs.\ 0.081, spatial 0.314 vs.\ 0.314, surge 0.191 vs.\ 0.190). The gain is in the
+tail under overload. At equal reward, the heuristic's CVaR$_{0.95}$ is 0.156 under surges and 0.130 on
+unseen busy sites, against 0.136 and 0.118 for Safe-Slice. In the planned test against the heuristic
+with $m=2.0$ (which has slightly higher reward), Safe-Slice lowers surge CVaR by 0.019 (12\%, Holm
+$p=0.020$, rank-biserial $r=-1$, every seed). The mean-cost PPO-Lagrangian saturates: tightening its
+limit from 0.005 to 0.001 barely moves it, and Safe-Slice beats it on violations on every split
+($-0.024$ to $-0.037$, $p=0.020$) and on CVaR in-distribution and on holidays ($p=0.020$; spatial
+$p=0.068$, surge $p=0.059$ after Holm).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{main_cvar95_cost.png}
+\caption{CVaR$_{0.95}$ of per-step SLA shortfall (seed mean and 95\% CI). Blue: Safe-Slice; orange: ablations. \texttt{safeslice\_like} is the re-implementation of~\cite{safeslice}.}
+\label{fig:cvar}
+\end{figure*}
+
+\textbf{Against the shift.} Holidays are a real shift (MMD$^2$ 0.057) but an easier one: every method
+improves (Safe-Slice $-5.0$ points of violations). Unseen busy sites (MMD$^2$ 0.034) are an overload:
+the oracle itself rises from 3.1\% to 21.6\% violations, and Safe-Slice degrades by 23.3 points, of
+which 18.6 are unavoidable. Surges add 10.9 points (oracle 9.0). Shift severity measured by MMD does
+not predict degradation (the larger shift is the easier one), because what matters is whether demand
+exceeds capacity, not how different it is.
+
+\textbf{Inside surges} (Fig.~\ref{fig:surge}). The surged slice is violated on 50.5\% of surge steps
+under Safe-Slice, 49.6\% under the $m=1.0$ heuristic and 35.6\% under the oracle; CVaR inside the surge
+window is 0.170 vs.\ 0.206 for the heuristic, and recovery to the in-distribution level takes 116~min vs.\ 108~min.
+Safe-Slice therefore does not avoid more surge violations; it makes them less severe.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{surge_example.png}
+\caption{One test episode with a $\times3$ URLLC surge. Safe-Slice and its allocator track the surge smoothly, slightly below demand, and miss most surge steps by a small margin; the heuristic chases each step's jump, misses fewer surge steps in this episode, but also violates outside the surge.}
+\label{fig:surge}
+\end{figure}
+
+% ======================================================================
+\section{Ablation Studies}\label{sec:ablation}
+
+\begin{table}[t]
+\centering
+\caption{Ablations: violation rate / CVaR$_{0.95}$ (10 seeds). $^{*}$: differs from full Safe-Slice in violations, $^{\dagger}$: in CVaR (Holm $p<0.05$).}
+\label{tab:ablation}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lcccc@{}}
+\toprule
+Variant & ID & Holidays & Spatial & Surge \\
+\midrule
+Full & .081/.038 & .030/.018 & .314/.118 & .190/.136 \\
+A1 no verifier & .087/.039$^{*}$ & .034/.019$^{*\dagger}$ & .325/.118$^{*}$ & .197/.137$^{*}$ \\
+A2 avg-cost & .087/.043$^{*\dagger}$ & .037/.024$^{*\dagger}$ & .320/.127 & .198/.146$^{*}$ \\
+A3/4 no detect./plan. & .081/.038 & .030/.018$^{*}$ & .314/.118 & .189/.137 \\
+A5 shrink & .086/.042$^{*\dagger}$ & .026/.018$^{*}$ & .313/.129 & .191/.155$^{\dagger}$ \\
+No ACI & .080/.038$^{*}$ & .031/.018$^{*\dagger}$ & .315/.118$^{\dagger}$ & .189/.136$^{*}$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:ablation} removes or replaces one component at a time on the same seeds.
+\textbf{A1 (verifier).} Removing the verifier raises violations on every split by 0.3--1.1 points
+(all seeds agree) and costs 0.2--0.6 points of reward to keep. It intervenes on 13--32\% of steps.
+\textbf{A2 (tail objective).} Replacing the CVaR allocators by mean-cost ones raises violations and
+CVaR on every split (CVaR $+0.005$ to $+0.010$); A2 earns more reward because the mean-cost policy
+cannot be pushed to the same risk level (Fig.~\ref{fig:pareto}).
+\textbf{A3/A4 (detector and planner).} No practical effect ($\le0.001$ in either metric), although some
+differences are consistent enough across seeds to be significant.
+\textbf{A5 (repair rule).} The Phase~2 shrink rule gives the same violation rate but a heavier tail
+under surges (0.155 vs.\ 0.136) and on unseen sites (0.129 vs.\ 0.118): when the floors are infeasible,
+spreading the shortfall by forecast margins is worse than the allocator's learned trade-off.
+\textbf{ACI.} On test, fixed and adaptive floors are equivalent (differences $\le0.001$). On validation
+with extra demand volatility, ACI reduced the heuristic's violations from 54.2\% to 42.7\%. The test
+shifts are mostly level shifts, which the one-step forecast already tracks; ACI helps when volatility
+changes. Its value here is the coverage guarantee, not a measured gain.
+
+% ======================================================================
+\section{LLM in the Loop}\label{sec:llm}
+Real-API experiments are limited by the free-tier quota (200k tokens/day), so they use seed-0 policies on
+a fixed subset: 4 episodes per split for the LLM planner and 1 in-distribution episode for LLM-only,
+with every other method re-run on the same batch (Fig.~\ref{fig:llm}).
+
+\textbf{LLM planner.} Over 16 paired episodes the LLM planner minus the rule planner is
+$+0.005$ in violations ($p=0.063$), $-0.0001$ in CVaR ($p=0.43$) and $-0.0003$ in reward ($p=0.98$).
+It makes about 11 calls per episode-day, produced 0 invalid outputs, and its plans are reasonable, but
+it adds nothing measurable over a three-line rule because the planner's lever (policy and margin
+choice) has little effect in the first place (A3/A4).
+
+\textbf{LLM-only.} Writing the allocation directly, the LLM violated the SLA on 55.8\% of steps
+(CVaR 0.237, reward 0.737), close to unconstrained PPO (0.761 / 0.211 / 0.742) and far from Safe-Slice
+on the same episode (0.036 / 0.026 / 0.642). Its stated reasoning sizes each slice near recent average
+demand (``eMBB 95\% of avg demand'') with no headroom for the next step, so the self-check in the prompt
+does not prevent violations. This is a single episode and is indicative only.
+
+\textbf{Latency.} Over 317 calls the API latency was 0.70~s median, 1.15~s p95, 2.2~s max.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{llm_comparison.png}
+\caption{Real-LLM subset (4 episodes per split, seed 0): SLA violation rate. The LLM planner and the rule planner are indistinguishable.}
+\label{fig:llm}
+\end{figure*}
+
+% ======================================================================
+\section{Comparison with Existing Research}\label{sec:comparison}
+No prior study uses our traces, simulator and metrics together, so Table~\ref{tab:prior} sets each
+published result next to our closest equivalent and states what limits the comparison.
+Reliability is reported as $1-$violation rate; ours counts a step as violated if \emph{any} slice
+misses its SLA, which is stricter than per-slice reliability.
+
+\begin{table*}[t]
+\centering
+\caption{Comparison with published results. Numbers from other papers are as reported there; ours are test-split seed means.}
+\label{tab:prior}
+\small
+\begin{tabular}{@{}p{0.15\textwidth}p{0.24\textwidth}p{0.27\textwidth}p{0.26\textwidth}@{}}
+\toprule
+Work & Reported result & Safe-Slice (closest equivalent) & Limits on comparability \\
+\midrule
+CVaR-PPO slicing~\cite{cvarppo} (ns-3/5G-LENA, 1 seed) & SLA satisfaction 89.6\% vs.\ 74.0\% best heuristic and 49.5\% unconstrained PPO & ID: 91.9\% vs.\ 91.5\% for the best tuned heuristic ($m=2$) and 17.0\% for PPO; surge CVaR $-12\%$ vs.\ heuristic at equal reward & Packet-level vs.\ trace-level simulation; synthetic ON/OFF vs.\ real traffic. Their heuristic was not swept: once it is, the mean gain disappears and the tail gain remains. \\
+RSLAQ~\cite{rslaq} (MATLAB, 1 cell) & Reliability $>95\%$ (normal), $\approx80\%$ (stressed) & 91.9\% ID, 97.0\% holidays, 81.0\% surge, 68.6\% unseen busy sites (oracle 78.4\%) & Per-slice vs.\ any-slice reliability; their stress scenario is designed, ours is real overload. \\
+SafeSlice~\cite{safeslice} & Safe DRL with learned safety layer & Our re-implementation: 27.4\% violations ID vs.\ 8.1\% for Safe-Slice, $p=0.020$ on every split & Re-implemented in our simulator, not the authors' code; differences may reflect our tuning. \\
+Multi-scale agentic O-RAN~\cite{navidan} & LLM 9.36~s (H200), SLM 0.79~s per decision; one run & LLM planner 0.70~s median, 1.15~s p95 (317 calls); allocator+verifier 0.03~ms p95 & Different models and hardware; ours is a hosted API. \\
+LLM-hRIC~\cite{bao} & LLM $<1.5$~s every 2~s, DDPG $<0.07$~ms & Same split of timescales; LLM outside the fast loop & Power control, not slicing. \\
+WirelessAgent~\cite{wirelessagent} & LLM agents allocate resources directly & LLM-only: 55.8\% violations vs.\ 3.6\% for Safe-Slice on the same episode & One episode; prompt design affects the result. \\
+Intent-based scheduler~\cite{nahum} & Agents fail on unseen scenarios & Unseen busy sites: +23.3 points violations, of which 18.6 are unavoidable (oracle) & Their shift is in scenario structure, ours in load. \\
+CoMEx~\cite{comex} & 20 runs, CIs and $p$-values & 10 seeds, CIs, Holm-corrected Wilcoxon, effect sizes & Statistical rigour comparable; different task. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% ======================================================================
+\section{Discussion}\label{sec:discussion}
+
+\subsection{Hypotheses}
+\textbf{H1 (verifier reduces violations to near the infeasible floor with $\le5\%$ utilisation loss):
+partly supported.} The verifier reduces violations on every split with every seed, at a reward cost
+below 1\%. It does not get near the oracle floor (8.1\% vs.\ 3.1\% in-distribution) because the floors
+come from a forecast, and its guarantee only applies when the floors fit within capacity.
+
+\textbf{H2 (CVaR allocator plus verifier gives the lowest OOD CVaR, $p<0.05$): partly supported.}
+Safe-Slice is significantly better than the mean-cost PPO-Lagrangian in-distribution and on holidays,
+and better than the safe heuristic in the surge tail at equal reward. It is not better in CVaR than its
+own allocator without verifier (differences $\le0.001$), and not significantly better than PPO-Lagrangian under surges and on unseen
+sites after Holm correction. The tail benefit comes from the CVaR objective, which reaches operating
+points that a mean-cost constraint cannot.
+
+\textbf{H3 (detection-triggered adaptation shortens recovery): not supported.} The detector catches 64\%
+of surges with a mean delay of 79~min and alarms on 14\% of normal days. Switching to the
+conservative policy changes recovery time by less than a minute (116.0 vs.\ 115.9~min), because the two
+policies differ little and a 10-min step leaves little to adapt within a 3--6~h surge.
+
+\textbf{H4 (allocator plus verifier under 10~ms, planner within a 10--60~s non-RT period): supported.}
+Allocator plus verifier take 0.03~ms (p95) per decision on a CPU, and the LLM planner 1.15~s (p95).
+
+\subsection{Research gaps}
+\textbf{RG1} is addressed: a per-step verifier runs inside the loop, its intervention rate is reported,
+and it reduces violations. We also found when it should \emph{not} act: in infeasible states, deferring
+to a CVaR-trained allocator is better than forecast-based repair. \textbf{RG2} is addressed: CVaR
+control is evaluated on three shifts with 10 seeds, and the tail gain is real under overload. \textbf{RG3}
+is partly addressed: shift is a controlled factor built from real traces, with measured severity and
+an oracle, but detection-triggered adaptation did not help, so the adaptation question remains open.
+\textbf{RG4} is addressed: latency per component is reported alongside SLA metrics, with seed-level
+statistics.
+
+\subsection{Strengths}
+Real operator traces; an oracle that separates unavoidable from avoidable violations; comparisons at
+equal reward instead of arbitrary operating points; pre-registered validation rules for design
+choices, with the one post-test change disclosed; negative results reported; LLM results replayable from a
+cache.
+
+\subsection{Limitations and threats to validity}\label{sec:limits}
+(i) The simulator works in Mbps at 10-minute steps with an M/M/1 latency model, not PRBs and
+sub-second scheduling; a packet-level port (ns-3/5G-LENA) is needed before the latency and URLLC
+results can be claimed for a real RAN. (ii) One dataset (one city, 2013). (iii) The surge split is
+synthetic, and the magnitude, mix, burstiness and objective shifts of Phase~2 were not run. (iv) LLM
+results use one seed and 16 episodes (LLM-only: one episode) with one model; planner model size
+(A7) and verifier constraint families (A6) were not ablated. (v) Measurement noise is drawn per
+evaluation batch, so the LLM subsets do not reproduce the per-episode values of the 10-seed tables;
+comparisons are paired within each subset. (vi) The infeasible-state rule was changed after a test run
+(disclosed in Section~\ref{sec:changes}). (vii) Matched-reward comparisons rely on interpolation, and for
+some seeds Safe-Slice's reward lies outside a family's range. (viii) The SafeSlice-like baseline is our
+re-implementation.
+
+\section{Conclusion}
+Safe-Slice combines a CVaR-constrained allocator with a per-step verifier, a shift detector and an
+optional LLM planner. On real traffic, the combination lowers SLA violations relative to its allocator
+and lowers tail shortfall under overload relative to a tuned safe heuristic at equal efficiency, with
+sub-millisecond decision cost. The agentic layer is the weakest part: neither the detector-triggered
+re-planning nor the LLM improves outcomes, and an LLM allocating on its own is unsafe. Future work is a
+packet-level evaluation, adaptation that changes the allocator rather than only its mode, and planner
+actions with a larger effect than margin selection.
+
+\begin{thebibliography}{99}
+\bibitem{dandoush} A. Dandoush, V. Kumarskandpriya, M. Uddin, A. Farouk, and M. Debbah, ``LLM-driven multi-agent framework for autonomous network slice management: Architecture and proof-of-concept experiments,'' \emph{IEEE Open J. Commun. Soc.}, vol.~7, pp.~7118--7135, 2026.
+\bibitem{navidan} H. Navidan \emph{et al.}, ``Toward autonomous O-RAN: A multi-scale agentic AI framework for real-time network control and management,'' \emph{IEEE Network}, 2026, early access.
+\bibitem{bao} L. Bao, S. Yun, J. Lee, and T. Q. S. Quek, ``LLM-hRIC: LLM-empowered hierarchical RAN intelligent control for O-RAN,'' \emph{IEEE Commun. Mag.}, vol.~64, no.~10, pp.~90--96, 2026.
+\bibitem{adanza} D. Adanza \emph{et al.}, ``Leveraging generative AI for intent-based networking operations in network slices,'' \emph{Comput. Netw.}, vol.~272, Art.~111647, 2025.
+\bibitem{maxenti} S. Maxenti \emph{et al.}, ``AutoRAN: Automated and zero-touch Open RAN systems,'' \emph{IEEE Trans. Mobile Comput.}, vol.~25, no.~7, pp.~10112--10129, 2026.
+\bibitem{rslaq} N. M. Yungaicela-Naula, V. Sharma, and S. Scott-Hayward, ``RSLAQ---A robust SLA-driven 6G O-RAN QoS xApp using deep reinforcement learning,'' \emph{IEEE Trans. Mobile Comput.}, vol.~25, no.~8, pp.~11554--11570, 2026.
+\bibitem{filali} A. Filali, D. Naboulsi, and G. Kaddoum, ``DRL-based RAN slicing with efficient inter-slice isolation in tactical wireless networks,'' \emph{IEEE Open J. Veh. Technol.}, vol.~7, pp.~1263--1278, 2026.
+\bibitem{cvarppo} S. Mahalakshmi and S. Markkandan, ``CVaR-constrained optimization for risk-aware dynamic resource allocation in 5G RAN slicing,'' \emph{IEEE Open J. Commun. Soc.}, vol.~7, pp.~6250--6266, 2026.
+\bibitem{nahum} C. V. Nahum \emph{et al.}, ``Intent-based radio scheduler for RAN slicing: Learning to deal with different network scenarios,'' \emph{IEEE Trans. Mobile Comput.}, vol.~25, no.~3, pp.~3229--3246, 2026.
+\bibitem{comex} X. Mu, M. Liu, Y. Xu, and D. Li, ``CoMEx: Continual mixture of experts for fast policy adaptation in RAN slicing,'' \emph{Appl. Sci.}, vol.~16, no.~4, Art.~1823, 2026.
+\bibitem{wirelessagent} J. Tong \emph{et al.}, ``WirelessAgent: Large language model agents for intelligent wireless networks,'' \emph{China Commun.}, vol.~23, no.~3, pp.~265--285, 2026.
+\bibitem{safeslice} A. M. Nagib, H. Abou-Zeid, and H. S. Hassanein, ``SafeSlice: Enabling SLA-compliant O-RAN slicing via safe deep reinforcement learning,'' in \emph{Proc. IEEE ICMLCN}, 2025.
+\bibitem{crapo} Q. Yang, H. Gu, D. Yu, and B. Li, ``Adaptive risk-aware reinforcement learning for safe navigation of unmanned systems,'' \emph{Pattern Recognit.}, vol.~173, Art.~112900, 2026.
+\bibitem{saferl} S. Gu \emph{et al.}, ``A review of safe reinforcement learning: Methods, theories, and applications,'' \emph{IEEE Trans. Pattern Anal. Mach. Intell.}, vol.~46, no.~12, pp.~11216--11235, 2024.
+\bibitem{milan} G. Barlacchi \emph{et al.}, ``A multi-source dataset of urban life in the city of Milan and the Province of Trentino,'' \emph{Sci. Data}, vol.~2, Art.~150055, 2015.
+\bibitem{ru} R. T. Rockafellar and S. Uryasev, ``Optimization of conditional value-at-risk,'' \emph{J. Risk}, vol.~2, no.~3, pp.~21--41, 2000.
+\bibitem{aci} I. Gibbs and E. Cand\`es, ``Adaptive conformal inference under distribution shift,'' in \emph{Proc. NeurIPS}, 2021.
+\bibitem{page} E. S. Page, ``Continuous inspection schemes,'' \emph{Biometrika}, vol.~41, no.~1/2, pp.~100--115, 1954.
+\bibitem{wilcoxon} F. Wilcoxon, ``Individual comparisons by ranking methods,'' \emph{Biometrics Bull.}, vol.~1, no.~6, pp.~80--83, 1945.
+\bibitem{holm} S. Holm, ``A simple sequentially rejective multiple test procedure,'' \emph{Scand. J. Statist.}, vol.~6, no.~2, pp.~65--70, 1979.
+\end{thebibliography}
+
+\end{document}

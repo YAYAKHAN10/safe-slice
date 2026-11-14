@@ -1,0 +1,5 @@
+Safe-Slice (LLM planner)         id_test         viol=0.045 reward=0.631 llm_calls=38 api_calls=38 tokens=22701
+Safe-Slice (LLM planner)         temporal_shift  viol=0.004 reward=0.579 llm_calls=34 api_calls=72 tokens=43010
+Safe-Slice (LLM planner)         spatial_shift   viol=0.264 reward=0.736 llm_calls=55 api_calls=127 tokens=78335
+Safe-Slice (LLM planner)         surge           viol=0.245 reward=0.726 llm_calls=52 api_calls=179 tokens=111393
+wrote /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/results/llm_episodes.csv API calls this run: 179 tokens: 111393

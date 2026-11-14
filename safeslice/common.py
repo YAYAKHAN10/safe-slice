@@ -13,12 +13,21 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "processed" / "slices.npz"
 RUNS = ROOT / "runs"
 RESULTS = ROOT / "results"
-SEEDS = [0, 1, 2, 3, 4]
+SEEDS = list(range(10))
 
 # Learned allocators. Constraint limits are per-step SLA-shortfall cost (in [0, 1]).
+# Limits are swept from loose to saturated so methods can be compared at equal reward (Pareto
+# fronts). At B = 110 the tightest limits are unreachable (the multiplier saturates); they are
+# kept as the risk-averse end of each family.
 ALGOS: dict[str, PPOConfig] = {
     "ppo": PPOConfig(constraint="none"),
+    "ppo_lag_0.02": PPOConfig(constraint="avg", limit=0.02),
+    "ppo_lag_0.01": PPOConfig(constraint="avg", limit=0.01),
     "ppo_lag": PPOConfig(constraint="avg", limit=0.005),
+    "ppo_lag_0.001": PPOConfig(constraint="avg", limit=0.001),
+    "ppo_cvar_0.2": PPOConfig(constraint="cvar", limit=0.2),
+    "ppo_cvar_0.15": PPOConfig(constraint="cvar", limit=0.15),
+    "ppo_cvar_0.12": PPOConfig(constraint="cvar", limit=0.12),
     "ppo_cvar": PPOConfig(constraint="cvar", limit=0.06),
     "ppo_cvar_cons": PPOConfig(constraint="cvar", limit=0.035),
     "safeslice_ppo": PPOConfig(shaping="sigmoid"),

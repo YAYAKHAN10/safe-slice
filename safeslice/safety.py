@@ -6,9 +6,16 @@
                      agent / allocator is projected onto the feasible set
                          { x >= floor(d_up),  sum(x) <= B }
                      with the minimum Euclidean change. Capacity is always guaranteed;
-                     SLA floors are guaranteed whenever demand stays below the safety
-                     model's upper forecast (the usual "shield is only as good as its
-                     safety model" caveat, Koenighofer et al. 2025).
+                     SLA floors hold whenever demand stays below the upper forecast. The
+                     forecast is kept calibrated online by adaptive conformal inference
+                     (ACI, Gibbs & Candes 2021): per episode and slice, an offset theta is
+                     raised after every miss and lowered otherwise, so the long-run miss
+                     rate tends to alpha = 1 - level for ANY demand sequence (shift included):
+                         |mean(miss) - alpha| <= (theta_max - theta_min + gamma) / (gamma T).
+                     If the floors do not fit in B there is no guarantee to enforce: with
+                     `defer=True` the proposal is kept (capacity-scaled), so the allocator's
+                     risk-aware trade-off decides; otherwise (no proposal, e.g. the heuristic) all
+                     margins are shrunk by the same fraction towards the point forecast.
 * ShiftDetector    - two-sided Page-Hinkley test per slice on the standardised deviation of
                      demand from the training time-of-day profile, plus an exceedance-rate
                      monitor on the safety model.
@@ -47,15 +54,22 @@ class UpperForecaster:
         self.eps = self.eps_frac * d.mean((0, 1))
         r = np.log((d[:, 1:] + self.eps) / (d[:, :-1] + self.eps))      # (E, T-1, 3), target slot = j+1
         hour = np.arange(1, d.shape[1]) // 6
-        self.q = np.stack([np.quantile(r[:, hour == h].reshape(-1, 3), self.level, axis=0) for h in range(24)])
+        by_hour = [r[:, hour == h].reshape(-1, 3) for h in range(24)]
+        self.q = np.stack([np.quantile(x, self.level, axis=0) for x in by_hour])
+        self.q50 = np.stack([np.quantile(x, 0.5, axis=0) for x in by_hour])
         return self
 
-    def upper(self, last: np.ndarray, margin: float | np.ndarray = 1.0, t: int = 0) -> np.ndarray:
+    def upper(self, last: np.ndarray, margin: float | np.ndarray = 1.0, t: int = 0, theta=0.0) -> np.ndarray:
+        """Upper forecast; `margin` scales the calibrated growth, `theta` is the ACI log offset."""
         m = np.asarray(margin, dtype=np.float64)
         if m.ndim == 1:
             m = m[:, None]
         q = self.q[min(t, 143) // 6]
-        return np.maximum((last + self.eps) * np.exp(q * m) - self.eps, 0.0)
+        return np.maximum((last + self.eps) * np.exp(q * m + theta) - self.eps, 0.0)
+
+    def point(self, last: np.ndarray, t: int = 0) -> np.ndarray:
+        """Median forecast of next-step demand."""
+        return np.maximum((last + self.eps) * np.exp(self.q50[min(t, 143) // 6]) - self.eps, 0.0)
 
     def state(self) -> dict:
         return {"level": self.level, "eps": self.eps.tolist(), "q_by_hour": self.q.round(4).tolist()}
@@ -65,46 +79,58 @@ class UpperForecaster:
 class VerifyReport:
     repaired: np.ndarray        # (N,) bool - proposal changed
     change: np.ndarray          # (N,) L1 change in Mbps
-    infeasible: np.ndarray      # (N,) bool - floors exceed B, priority fallback used
+    infeasible: np.ndarray      # (N,) bool - floors exceed B, margins shrunk
     capacity_fixed: np.ndarray  # (N,) bool - proposal exceeded B
 
 
 class Verifier:
-    PRIORITY = (1, 0, 2)  # URLLC, eMBB, mMTC
+    def __init__(self, cfg: EnvConfig, forecaster: UpperForecaster, gamma: float = 0.05):
+        self.cfg, self.fc, self.gamma = cfg, forecaster, gamma   # gamma = 0 -> fixed (non-adaptive) shield
+        self.alpha = 1.0 - forecaster.level
+        self.theta, self._up = None, None
 
-    def __init__(self, cfg: EnvConfig, forecaster: UpperForecaster):
-        self.cfg = cfg
-        self.fc = forecaster
+    def _adapt(self, demand: np.ndarray, t: int) -> None:
+        """ACI step: compare the demand just observed with the nominal forecast made for it."""
+        if t <= self.cfg.hist or self.theta is None or self.theta.shape != demand.shape:
+            self.theta, self._up = np.zeros_like(demand), None          # new episode batch
+        elif self._up is not None:
+            miss = (demand > self._up).astype(float)
+            self.theta = np.clip(self.theta + self.gamma * (miss - self.alpha), -1.0, 2.0)
+
+    def _needs(self, d: np.ndarray, queue: np.ndarray) -> np.ndarray:
+        c = self.cfg
+        return np.stack([c.embb_sla * d[:, 0], d[:, 1] + c.urllc_headroom,
+                         np.maximum(0.0, queue + d[:, 2] - c.mmtc_qmax)], 1)
 
     def floors(self, last_demand: np.ndarray, queue: np.ndarray, margin=1.0, t: int = 0) -> np.ndarray:
-        c = self.cfg
-        up = self.fc.upper(last_demand, margin, t)
-        return np.stack([
-            c.embb_sla * up[:, 0],
-            up[:, 1] + c.urllc_headroom,
-            np.maximum(0.0, queue + up[:, 2] - c.mmtc_qmax),
-        ], 1)
+        """SLA floors for step t from the demand of step t-1. Call once per step (it updates ACI)."""
+        self._adapt(last_demand, t)
+        self._up = self.fc.upper(last_demand, 1.0, t, self.theta)
+        self.pt = self._needs(self.fc.point(last_demand, t), queue)      # used if floors do not fit
+        return self._needs(self.fc.upper(last_demand, margin, t, self.theta), queue)
 
-    def project(self, x: np.ndarray, floors: np.ndarray) -> tuple[np.ndarray, VerifyReport]:
+    def project(self, x: np.ndarray, floors: np.ndarray, pt: np.ndarray | None = None,
+                defer: bool = False) -> tuple[np.ndarray, VerifyReport]:
+        """pt: point-forecast needs. If the floors exceed B: keep the proposal (defer) or shrink towards pt."""
         B = self.cfg.B
         x = np.clip(np.nan_to_num(np.asarray(x, dtype=np.float64), nan=0.0), 0.0, None)
+        pt = np.zeros_like(floors) if pt is None else np.minimum(pt, floors)
         cap_fixed = x.sum(1) > B + 1e-6
         out = np.empty_like(x)
         infeasible = floors.sum(1) > B
         for i in range(len(x)):
             m = floors[i]
+            if infeasible[i] and defer:
+                out[i] = x[i] * min(1.0, B / max(x[i].sum(), 1e-9))
+                continue
             if infeasible[i]:
-                # Graceful degradation when the floors cannot all fit: URLLC keeps its full
-                # floor (critical), the eMBB and mMTC floors are scaled down proportionally
-                # to the capacity that is left. Since the scaled floors sum to B, the
-                # result is exactly those floors.
-                y = np.zeros(3)
-                y[1] = min(m[1], B)
-                rest = B - y[1]
-                other = m[0] + m[2]
-                if other > 0:
-                    y[0], y[2] = m[0] * rest / other, m[2] * rest / other
-                out[i] = y
+                p = pt[i]
+                if p.sum() <= B:      # same fraction of every margin is given up
+                    out[i] = p + (m - p) * (B - p.sum()) / (m.sum() - p.sum())
+                else:                 # even the point forecast does not fit: URLLC, then pro rata
+                    y = p.copy(); y[1] = min(p[1], B)
+                    y[[0, 2]] *= (B - y[1]) / max(p[0] + p[2], 1e-9)
+                    out[i] = y
                 continue
             y = np.maximum(x[i], m)
             if y.sum() <= B:

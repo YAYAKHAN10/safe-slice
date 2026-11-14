@@ -29,12 +29,34 @@ def test_verifier_projection_feasible_and_minimal():
     assert not rep.repaired[feas].any()
 
 
-def test_verifier_infeasible_priority():
+def test_verifier_infeasible_shrinks_margins_evenly():
     cfg = EnvConfig()
     v = Verifier(cfg, UpperForecaster())
-    y, rep = v.project(np.zeros((1, 3)), np.array([[120.0, 30.0, 20.0]]))
-    assert rep.infeasible[0] and y[0, 1] == 30.0 and np.isclose(y.sum(), cfg.B)
-    assert np.isclose(y[0, 0] / y[0, 2], 120.0 / 20.0)  # eMBB/mMTC floors scaled proportionally
+    floors, pt = np.array([[90.0, 30.0, 20.0]]), np.array([[60.0, 20.0, 10.0]])
+    y, rep = v.project(np.zeros((1, 3)), floors, pt)
+    frac = (y - pt) / (floors - pt)
+    assert rep.infeasible[0] and np.isclose(y.sum(), cfg.B) and np.allclose(frac, frac[0, 0])
+    y, _ = v.project(np.zeros((1, 3)), floors, np.array([[90.0, 30.0, 0.0]]))   # point forecast > B
+    assert np.isclose(y[0, 1], 30.0) and np.isclose(y.sum(), cfg.B)             # URLLC kept whole
+
+
+def test_aci_restores_coverage_under_shift():
+    """Demand becomes much more volatile than in training (a level shift alone is already tracked by
+    the one-step forecast). The fixed shield then misses often; ACI brings the miss rate back to ~alpha."""
+    cfg = EnvConfig()
+    d = synth(200)
+    fc = UpperForecaster().fit(d[:150], cfg)
+    test = d[150:].copy()
+    test[:, 40:] *= np.random.default_rng(3).lognormal(0, 0.3, test[:, 40:].shape)
+    miss = {}
+    for g in [0.0, 0.05]:
+        v = Verifier(cfg, fc, gamma=g)
+        m = []
+        for t in range(cfg.hist, 144):
+            v.floors(test[:, t - 1], np.zeros(len(test)), 1.0, t)
+            m.append(test[:, t] > v._up)
+        miss[g] = np.array(m)[60:].mean()          # well after the shift
+    assert miss[0.0] > 0.3 and miss[0.05] < 0.1
 
 
 def test_env_capacity_rescale_and_costs():
@@ -64,3 +86,24 @@ def test_detector_flags_surge_not_normal():
         det.update(env.t - 1, env.last_demand, up)
         up = fc.upper(env.last_demand, 1.0, env.t)
     assert (det.alarm_t >= 0).mean() > 0.9
+
+
+def test_oracle_has_no_avoidable_violations():
+    from safeslice.baselines import Oracle
+    cfg = EnvConfig()
+    env = SliceEnv(synth(), cfg, n_envs=40)
+    obs = env.reset(np.arange(40)); orc = Oracle(cfg); done = False
+    while not done:
+        obs, r, c, done, info = env.step(orc(obs, env))
+        feasible = info["alloc"].sum(1) < cfg.B - 1e-3          # total SLA need fitted in capacity
+        assert not info["viol"][feasible].any()
+
+
+def test_verifier_defers_to_proposal_when_infeasible():
+    cfg = EnvConfig()
+    v = Verifier(cfg, UpperForecaster())
+    x = np.array([[70.0, 30.0, 40.0], [50.0, 20.0, 10.0]])
+    floors = np.array([[90.0, 30.0, 20.0], [90.0, 30.0, 20.0]])
+    y, rep = v.project(x, floors, defer=True)
+    assert rep.infeasible.all() and np.isclose(y[0].sum(), cfg.B)
+    assert np.allclose(y[0] / y[0].sum(), x[0] / x[0].sum()) and np.allclose(y[1], x[1])

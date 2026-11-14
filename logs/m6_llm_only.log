@@ -1,0 +1,2 @@
+LLM-only [1],[2] (no verifier)   id_test         viol=0.558 reward=0.737 llm_calls=138 api_calls=138 tokens=94066
+wrote /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/results/llm_episodes.csv API calls this run: 138 tokens: 94066
