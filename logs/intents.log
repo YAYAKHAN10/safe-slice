@@ -1,0 +1,16 @@
+oracle                   {'free-form': 1.0, 'templated': 1.0, 'unsafe/invalid': 1.0}
+regex                    {'free-form': 0.667, 'templated': 0.975, 'unsafe/invalid': 1.0}
+LLM gpt-oss-20b          {'free-form': 0.933, 'templated': 0.994, 'unsafe/invalid': 0.933}
+LLM gpt-oss-120b         {'free-form': 0.9, 'templated': 0.975, 'unsafe/invalid': 1.0}
+LLM qwen3.8-27b          {'free-form': 1.0, 'templated': 0.975, 'unsafe/invalid': 1.0}
+seed 0 done
+seed 1 done
+seed 2 done
+seed 3 done
+seed 4 done
+seed 5 done
+seed 6 done
+seed 7 done
+seed 8 done
+seed 9 done
+wrote /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/results/intent_parse.csv /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/results/intent_episodes.csv

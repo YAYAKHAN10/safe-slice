@@ -107,3 +107,25 @@ def test_verifier_defers_to_proposal_when_infeasible():
     y, rep = v.project(x, floors, defer=True)
     assert rep.infeasible.all() and np.isclose(y[0].sum(), cfg.B)
     assert np.allclose(y[0] / y[0].sum(), x[0] / x[0].sum()) and np.allclose(y[1], x[1])
+
+
+def test_violation_bound_theorem():
+    """Theorem 1: per episode and slice, viol_rate <= alpha + rho + (theta_max/gamma + 1)/T, where rho is the
+    fraction of steps whose floors did not fit in B, for any demand sequence on which the ACI offset never
+    reaches its upper clip. Checked on adversarial sequences (random level shifts, spikes, volatility)."""
+    cfg, rng, n = EnvConfig(), np.random.default_rng(3), 60
+    d = 0.4 * synth(n, seed=5)                                                  # mostly feasible: the bound is not vacuous
+    v = Verifier(cfg, UpperForecaster().fit(synth(80), cfg))
+    jump = np.exp(rng.normal(0, 0.6, (n, 1, 3)) * (np.arange(144)[None, :, None] > rng.integers(20, 120, (n, 1, 1))))
+    d = d * jump * rng.lognormal(0, rng.uniform(0, 0.4, (n, 1, 1)), d.shape)      # shift + volatility
+    env = SliceEnv(d, cfg, n_envs=n)
+    env.reset(np.arange(n))
+    viol, inf, top, T = np.zeros((n, 3)), np.zeros(n), np.zeros((n, 3), bool), 0
+    while env.t < env.T:
+        floors = v.floors(env.last_demand, env.q, 1.0, env.t)
+        x, rep = v.project(np.zeros((n, 3)), floors, v.pt, defer=True)       # worst proposal: the verifier alone
+        *_, info = env.step(x)
+        viol += info["viol"]; inf += rep.infeasible; top |= v.theta >= 2.0 - 1e-9; T += 1
+    bound = np.broadcast_to(v.alpha + inf[:, None] / T + (2.0 / v.gamma + 1) / T, viol.shape)
+    ok = ~top
+    assert ok.mean() > 0.9 and np.all(viol[ok] / T <= bound[ok] + 1e-9)

@@ -18,9 +18,9 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from evaluate import HEURISTIC_MARGINS, SAFE_SLICE, TEST_SPLITS as SPLITS
-from safeslice.common import RESULTS, RUNS, SEEDS, load_splits
-from safeslice.env import SLICES, EnvConfig
+from evaluate import HEURISTIC_MARGINS, MPC_TARGETS, SAFE_SLICE, TEST_SPLITS as SPLITS
+from safeslice.common import RESULTS, RUNS, SEEDS, env_config, load_splits
+from safeslice.env import SLICES
 
 FIG = RESULTS / "figures"
 SPLIT_LABEL = {"id_test": "In-distribution", "temporal_shift": "Temporal shift (holidays)",
@@ -32,10 +32,11 @@ METRICS = [("viol_rate", "SLA violation rate"), ("cvar95_cost", "CVaR95 of SLA s
            ("repair_rate", "Repair rate"), ("dec_ms_p95", "Decision p95 (ms)")]
 # families swept along their limit, used for matched-reward comparisons and Pareto plots
 FAMILIES = {"priority heuristic": [f"heuristic (m={m})" for m in HEURISTIC_MARGINS],
+            "chance-constrained MPC": [f"mpc (q={q})" for q in MPC_TARGETS],
             "PPO-Lagrangian (avg-cost)": [f"ppo_lag (E[c]<={x})" for x in [0.02, 0.01, 0.005, 0.001]],
             "CVaR-PPO, no verifier": [f"cvar_ppo (k={x})" for x in [0.2, 0.15, 0.12, 0.06, 0.035]]}
 # planned comparisons (Phase 2 baselines at their operating points + ablations); sweep points are for Pareto plots
-PRIMARY = ["heuristic (m=1.0)", "heuristic (m=2.0)", "ppo_lag (E[c]<=0.005)", "cvar_ppo (k=0.06)", "safeslice_like [5]",
+PRIMARY = ["heuristic (m=1.0)", "heuristic (m=2.0)", "mpc (q=0.95)", "ppo_lag (E[c]<=0.005)", "cvar_ppo (k=0.06)", "safeslice_like [5]",
            "abl: no verifier", "abl: fixed shield (no ACI)", "abl: shrink instead of defer", "abl: no detector/planner",
            "abl: avg-cost allocator"]
 
@@ -199,7 +200,7 @@ def main():
         md += ["Shift-detector false-alarm rate on in-distribution test episodes (fraction of episodes with any "
                "alarm): " + ", ".join(f"{k}: {v:.2f}" for k, v in fa.items()), ""]
 
-    md += llm_section()
+    md += llm_section() + intent_section() + ns3_section()
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
     print("wrote", RESULTS / "summary.md")
 
@@ -209,7 +210,74 @@ def main():
     fig_surge_example()
     if (RESULTS / "llm_episodes.csv").exists():
         fig_llm(pd.read_csv(RESULTS / "llm_episodes.csv"))
+    if (RESULTS / "sensitivity.csv").exists():
+        fig_sensitivity(pd.read_csv(RESULTS / "sensitivity.csv"))
     print("figures in", FIG)
+
+
+def ns3_section() -> list[str]:
+    path = RESULTS / "ns3_steps.csv"
+    if not path.exists():
+        return []
+    d = pd.read_csv(path)
+    md = ["## Packet-level check in ns-3 + 5G-LENA", "",
+          f"{d.groupby('split').size().iloc[0] // d.method.nunique()} sampled steps per split (id_test: uniform; "
+          "surge: inside the surge window), the same steps for every method, seed 0. Violation = any slice. "
+          "p: exact McNemar test of Safe-Slice vs the method on the paired steps (ns-3 verdicts).", "",
+          "| Split | Method | violation (env) | violation (ns-3) | per slice ns-3 eMBB / URLLC / mMTC | p |",
+          "|---|---|---|---|---|---|"]
+    for sp, g in d.groupby("split"):
+        a = g[g.method == SAFE_SLICE].set_index(["episode", "t"]).ns3_viol
+        for m, h in g.groupby("method", sort=False):
+            b = h.set_index(["episode", "t"]).ns3_viol.reindex(a.index)
+            n01, n10 = int((a & ~b).sum()), int((~a & b).sum())
+            p = "–" if m == SAFE_SLICE else f"{stats.binomtest(n01, n01 + n10).pvalue:.3g}" if n01 + n10 else "1"
+            md.append(f"| {sp} | {m} | {h.env_viol.mean():.3f} | {h.ns3_viol.mean():.3f} | "
+                      f"{h.ns3_viol0.mean():.3f} / {h.ns3_viol1.mean():.3f} / {h.ns3_viol2.mean():.3f} | {p} |")
+        r = g.groupby("method")[["env_viol", "ns3_viol"]].mean()
+        md.append(f"| {sp} | Spearman ρ (method ranking env vs ns-3) | {stats.spearmanr(r.env_viol, r.ns3_viol)[0]:.2f} | | | |")
+    agree = [(d[f"env_viol{k}"] == d[f"ns3_viol{k}"]).mean() for k in range(3)]
+    md += ["", "Step-level agreement of the SLA verdict (env vs ns-3): any slice "
+           f"{(d.env_viol == d.ns3_viol).mean():.3f}; eMBB {agree[0]:.3f}, URLLC {agree[1]:.3f}, mMTC {agree[2]:.3f}.", ""]
+    return md
+
+
+def intent_section() -> list[str]:
+    pa, ie = RESULTS / "intent_parse.csv", RESULTS / "intent_episodes.csv"
+    if not (pa.exists() and ie.exists()):
+        return []
+    p, e = pd.read_csv(pa), pd.read_csv(ie)
+    md = ["## Operator intents", "",
+          "Parsing: fraction of intents parsed exactly (slice, window and load all correct; for unsafe/invalid "
+          "requests: rejected). Unsafe intents can never lower the floors (validate + max), so a wrong parse costs "
+          "efficiency or protection of the intended slice, never the verifier's guarantee.", "",
+          "| Parser | templated (n) | free-form (n) | unsafe/invalid rejected (n) | slice / window / load (all valid intents) | "
+          "median latency (s) |", "|---|---|---|---|---|---|"]
+    for name, g in p.groupby("parser", sort=False):
+        k = g.groupby("kind")["exact"].agg(["mean", "size"])
+        v = g[g.kind != "unsafe/invalid"]
+        cell = lambda kind: f"{k.loc[kind, 'mean']:.3f} ({k.loc[kind, 'size']})"
+        md.append(f"| {name} | {cell('templated')} | {cell('free-form')} | {cell('unsafe/invalid')} | "
+                  f"{v.slice.mean():.3f} / {v.window.mean():.3f} / {v.load.mean():.3f} | {g.latency_s.median():.2f} |")
+    cols = [("surge_viol_rate", "surged-slice violation in window"), ("viol_rate", "violation (any slice)"),
+            ("cvar95_cost", "CVaR95"), ("reward", "reward")]
+    ps = e.groupby(["method", "seed"]).mean(numeric_only=True).reset_index()
+    base = ps[ps.method == "no intent"].set_index("seed")
+    md += ["", f"Closed loop: Safe-Slice on the {e.episode.nunique()} surge episodes with a templated intent "
+           f"({e.seed.nunique()} seeds; Δ = method minus no intent, Wilcoxon over seeds).", "",
+           "| Intents | " + " | ".join(c[1] for c in cols) + " | Δ surged-slice violation (p) | Δ any-slice violation (p) |",
+           "|---|" + "---|" * (len(cols) + 2)]
+    for m in dict.fromkeys(e.method):
+        s = ps[ps.method == m].set_index("seed")
+        dd = [(s[k] - base[k]).to_numpy() for k in ["surge_viol_rate", "viol_rate"]]
+        tail = " | ".join(f"{d.mean():+.4f} ({wilcoxon(d)[0]:.3g})" if m != "no intent" else "–" for d in dd)
+        md.append(f"| {m} | " + " | ".join(ci(s[k]) for k, _ in cols) + f" | {tail} |")
+    br = e[e.method.isin(["no intent", "oracle + priority"])].groupby(["surge_slice", "method"])[
+        ["surge_viol_rate", "viol_rate", "cvar95_cost"]].mean().round(3)
+    md += ["", "By surged slice (seed means): " + "; ".join(
+        f"{sl} {m}: {r.surge_viol_rate:.3f} / {r.viol_rate:.3f} / {r.cvar95_cost:.3f}" for (sl, m), r in br.iterrows())
+        + " (surged-slice violation / any-slice violation / CVaR95).", ""]
+    return md
 
 
 def llm_section() -> list[str]:
@@ -318,7 +386,7 @@ def fig_pareto(ps):
             ax = axes[row, col]
             for j, (fam, ms) in enumerate(FAMILIES.items()):
                 f = s.loc[[m for m in ms if m in s.index]].sort_values("reward")
-                ax.plot(f.reward, f[k], "-o", color=[GREY, C[2], C[1]][j], ms=4, lw=1.4, label=fam)
+                ax.plot(f.reward, f[k], "-o", color=[GREY, C[5], C[2], C[1]][j], ms=4, lw=1.4, label=fam)
             for m, mk, c in [(SAFE_SLICE, "o", C[0]), ("abl: no verifier", "s", C[3]),
                              ("abl: shrink instead of defer", "D", C[6]), ("oracle (perfect forecast)", "*", INK)]:
                 if m in s.index:
@@ -340,8 +408,8 @@ def fig_surge_example():
     from evaluate import methods_for_seed, split_data, static_methods
     from safeslice.common import build_safety
     from safeslice.env import SliceEnv
-    cfg = EnvConfig()
     splits = load_splits()
+    cfg = env_config(splits)
     fc, ver, det = build_safety(splits, cfg)
     d, surge = split_data(splits, "surge")
     e = int(np.argmax((surge.k == 1) * surge.mult * (surge.length > 24)))  # a strong URLLC surge
@@ -383,6 +451,29 @@ def fig_surge_example():
     axes[1].set_ylim(-0.5, len(show) - 0.5)
     fig.tight_layout()
     fig.savefig(FIG / "surge_example.png"); plt.close(fig)
+
+
+def fig_sensitivity(df: pd.DataFrame):
+    facs = list(dict.fromkeys(df.factor))
+    fig, axes = plt.subplots(2, len(facs), figsize=(2.3 * len(facs), 4.2), sharey="row")
+    show = [(SAFE_SLICE, C[0]), ("cvar_ppo (k=0.06)", C[1]), ("heuristic (m=1.0)", C[2]), ("heuristic (m=2.0)", C[3])]
+    for j, fac in enumerate(facs):
+        for i, sp in enumerate(["id_test", "surge"]):
+            ax = axes[i, j]
+            g = df[(df.factor == fac) & (df.split == sp)]
+            ax.set_title(fac if i == 0 else "", fontsize=8)
+            if g.empty:                   # surge strength only applies to the surge split
+                ax.axis("off")
+                continue
+            for k, (m, col) in enumerate(show):
+                s = g[g.method == m].groupby("value").cvar95.mean()
+                ax.plot(s.index, s.values, "o--" if k == 1 else "o-", color=col, ms=3, lw=1.2,
+                        label=m if (i, j) == (0, 1) else None)
+            if j == 0:
+                ax.set_ylabel(f"CVaR95 ({'ID' if sp == 'id_test' else 'surge'})")
+    fig.legend(loc="lower center", ncol=4, fontsize=7)
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    fig.savefig(FIG / "sensitivity.png"); plt.close(fig)
 
 
 def fig_llm(le: pd.DataFrame):

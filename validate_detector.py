@@ -14,7 +14,7 @@ import itertools
 import numpy as np
 import pandas as pd
 
-from safeslice.common import RESULTS, load_splits
+from safeslice.common import RESULTS, env_config, load_splits
 from safeslice.env import EnvConfig, SliceEnv
 from safeslice.runner import make_surge
 from safeslice.safety import ShiftDetector, UpperForecaster
@@ -36,8 +36,8 @@ def run(det: ShiftDetector, fc: UpperForecaster, d: np.ndarray, cfg: EnvConfig, 
 
 
 def main():
-    cfg = EnvConfig()
     S = load_splits()
+    cfg = env_config(S)
     fc = UpperForecaster().fit(S["train"], cfg)
     val = S["val"]
     surge = make_surge(len(val), seed=7)

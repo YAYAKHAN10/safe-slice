@@ -5,6 +5,10 @@ Proportional    - share of B proportional to last observed demand (LLM-xApp's pr
 PriorityHeuristic - safe-by-construction rule (HORIZON-style, no learning): reserve exactly the
                   verifier's floors (calibrated upper forecast, ACI-adapted) and give the rest
                   to best effort. `margin` sweeps its efficiency-risk trade-off.
+ChanceMPC       - chance-constrained one-step MPC (newsvendor): a gradient-boosted quantile forecaster
+                  predicts next-step demand; each slice gets its SLA need at the highest common
+                  quantile level <= `target` that fits in B (median, scaled to B, if none fits).
+                  `target` sweeps its efficiency-risk trade-off.
 CostModelShield - SafeSlice-like learned safety layer (Nagib et al. 2025): an MLP predicts the
                   step SLA cost of (obs, allocation); unsafe actions are moved to the nearest
                   action whose predicted cost is <= tau (gradient-based projection).
@@ -19,7 +23,7 @@ import torch.nn as nn
 
 from .env import EnvConfig, SliceEnv
 from .ppo import ActorCritic, Policy
-from .safety import Verifier
+from .safety import Verifier, noisy_traces
 
 
 class EqualSplit:
@@ -53,6 +57,64 @@ class PriorityHeuristic:
         floors = self.v.floors(env.last_demand, env.q, self.margin, env.t)
         x, _ = self.v.project(np.zeros_like(floors), floors, self.v.pt)
         return x
+
+
+class QuantileForecaster:
+    """Gradient-boosted quantile regression of next-step log demand per slice from the last `hist`
+    demands of all slices and the time of day (trained on noisy training traces)."""
+    LEVELS = (0.5, 0.7, 0.8, 0.9, 0.95, 0.97, 0.99)
+
+    def fit(self, demands: np.ndarray, cfg: EnvConfig, seed: int = 0, rows: int = 60_000) -> "QuantileForecaster":
+        from sklearn.ensemble import HistGradientBoostingRegressor
+        d = np.log1p(noisy_traces(demands, cfg, seed))
+        h = cfg.hist
+        X = np.concatenate([np.lib.stride_tricks.sliding_window_view(d[:, :-1], h, axis=1).reshape(*d.shape[:1], -1, 3 * h),
+                            self._tod(np.arange(h, d.shape[1]))[None].repeat(len(d), 0)], 2).reshape(-1, 3 * h + 2)
+        Y = d[:, h:].reshape(-1, 3)
+        idx = np.random.default_rng(seed).choice(len(X), min(rows, len(X)), replace=False)
+        self.models = [[HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=150, random_state=seed)
+                        .fit(X[idx], Y[idx, k]) for k in range(3)] for q in self.LEVELS]
+        return self
+
+    @staticmethod
+    def _tod(t):
+        t = np.atleast_1d(t)
+        return np.stack([np.sin(2 * np.pi * t / 144), np.cos(2 * np.pi * t / 144)], -1)
+
+    def predict(self, hist: np.ndarray, t: int) -> np.ndarray:
+        """hist (N, h, 3) Mbps -> (levels, N, 3) quantiles of next-step demand, monotone in the level.
+        Memoised: demand is exogenous, so every MPC target on a split asks for the same forecasts."""
+        memo = self.__dict__.setdefault("_memo", {})
+        key = (t, hash(hist.tobytes()))
+        if key not in memo:
+            if len(memo) > 20_000:
+                memo.clear()
+            memo[key] = self._predict(hist, t)
+        return memo[key]
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k != "_memo"}
+
+    def _predict(self, hist: np.ndarray, t: int) -> np.ndarray:
+        X = np.concatenate([np.log1p(hist).transpose(0, 2, 1).reshape(len(hist), -1),     # [slice, lag] as in fit
+                            self._tod(t).repeat(len(hist), 0)], 1)
+        q = np.stack([np.stack([m.predict(X) for m in ms], 1) for ms in self.models])
+        return np.expm1(np.maximum.accumulate(q, 0)).clip(0)
+
+
+class ChanceMPC:
+    name = "mpc"
+
+    def __init__(self, qf: QuantileForecaster, verifier: Verifier, target: float = 0.95):
+        self.qf, self.v, self.target = qf, verifier, target
+        self.ok = np.array(qf.LEVELS) <= target + 1e-9
+
+    def __call__(self, obs, env: SliceEnv):
+        needs = np.stack([self.v._needs(q, env.q) for q in self.qf.predict(env.hist, env.t)])   # (L, N, 3)
+        fit = (needs.sum(2) <= env.cfg.B) & self.ok[:, None]
+        lvl = np.where(fit.any(0), len(self.ok) - 1 - np.argmax(fit[::-1], 0), 0)
+        x = needs[lvl, np.arange(env.N)]
+        return x * np.minimum(1.0, env.cfg.B / x.sum(1))[:, None]
 
 
 class Oracle:
@@ -128,7 +190,6 @@ class CostModelShield:
         for p in self.g.parameters():
             p.requires_grad_(False)
         self.policy, self.B, self.tau, self.steps = policy, cfg.B, tau, steps
-        self.n_repaired = 0
 
     def __call__(self, obs, env: SliceEnv):
         x = self.policy(obs)
@@ -147,5 +208,4 @@ class CostModelShield:
         s = torch.softmax(z, -1)[:, :3].detach().numpy()
         u = unsafe.numpy()
         x = x.copy(); x[u] = s[u] * self.B
-        self.n_repaired += int(u.sum())
         return x

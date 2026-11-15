@@ -26,8 +26,7 @@ from typing import Any, TypedDict
 import numpy as np
 from langgraph.graph import END, StateGraph
 
-from .env import SLICES, EnvConfig, SliceEnv
-from .ppo import Policy
+from .env import SLICES, SliceEnv
 from .safety import ShiftDetector, Verifier
 
 DEFAULT_PLAN = {"allocator": "nominal", "margin": {"eMBB": 1.0, "URLLC": 1.0, "mMTC": 1.0}, "reason": "default"}
@@ -128,10 +127,6 @@ You do not allocate. You set: allocator = "nominal" (efficient CVaR policy) or "
 Reply JSON only: {"allocator":"nominal|conservative","margin":{"eMBB":x,"URLLC":x,"mMTC":x},"reason":"<short>"}"""
 
 
-def _fmt(v):
-    return [round(float(a), 1) for a in v]
-
-
 def planner_context(i: int, t: int, env: SliceEnv, det: dict | None, stats: dict, plan: dict, mu_tod: np.ndarray,
                     trigger: str) -> str:
     hh, mm = divmod(t * 10, 60)
@@ -217,6 +212,8 @@ class SafeSliceAgent:
     forecaster: Any = None              # safety model used by the exceedance monitor
     replan_every: int = 18              # periodic review every 3 h
     defer_infeasible: bool = True       # verifier keeps the proposal when its floors do not fit in B
+    intents: list | None = None         # per episode: validated Intent or None (see intent.py)
+    intent_priority: bool = False       # opt-in: intended slice keeps its floor when the floors do not fit
     name: str = "safe_slice"
     log: list = field(default_factory=list)
 
@@ -247,6 +244,7 @@ class SafeSliceAgent:
         self.upper_pred = None
         self.n_plans = np.zeros(n, int)
         self.last_flags = np.zeros((n, 3), bool)
+        self.intent_ref = np.full(n, np.nan)       # slice demand when each episode's intent window opened
         if self.detector is not None:
             self.detector.reset(n)
 
@@ -305,9 +303,25 @@ class SafeSliceAgent:
     def _verify(self, s: AgentState) -> AgentState:
         env = self.env
         margin = np.array([[p["margin"][k] for k in SLICES] for p in self.plans])
-        floors = self.verifier.floors(env.last_demand, env.q, margin, env.t)
-        x, rep = self.verifier.project(s["proposal"], floors, self.verifier.pt, defer=self.defer_infeasible)
+        floors = self.verifier.floors(env.last_demand, env.q, margin, env.t, self._intent_demand())
+        x, rep = self.verifier.project(s["proposal"], floors, self.verifier.pt, defer=self.defer_infeasible,
+                                       priority=self.intent_slice if self.intents is not None and self.intent_priority else None)
         return {"action": x, "report": rep}
+
+    def _intent_demand(self) -> np.ndarray | float:
+        """Lower bound on the demand forecast: load x the slice's demand when the intent window opened."""
+        if self.intents is None:
+            return 0.0
+        env, lo = self.env, np.zeros((self.env.N, 3))
+        self.intent_slice = np.full(env.N, -1)
+        for i, e in enumerate(env.ep):
+            it = self.intents[e]
+            if it is not None and it.start <= env.t < it.end:
+                self.intent_slice[i] = it.slice
+                if np.isnan(self.intent_ref[i]):
+                    self.intent_ref[i] = env.last_demand[i, it.slice]
+                lo[i, it.slice] = it.load * self.intent_ref[i]
+        return lo
 
     # ---- public step
     def act(self, obs: np.ndarray) -> tuple[np.ndarray, dict]:

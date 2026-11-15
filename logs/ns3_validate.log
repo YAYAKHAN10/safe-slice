@@ -1,0 +1,17 @@
+id_test: 1200 steps queued
+surge: 2400 steps queued
+                                   env_viol  ns3_viol
+split   method                                       
+id_test Safe-Slice (rule planner)     0.110     0.160
+        cvar_ppo (k=0.06)             0.125     0.175
+        heuristic (m=1.0)             0.150     0.220
+        heuristic (m=2.0)             0.105     0.150
+        mpc (q=0.95)                  0.200     0.240
+        ppo_lag (E[c]<=0.005)         0.145     0.195
+surge   Safe-Slice (rule planner)     0.665     0.695
+        cvar_ppo (k=0.06)             0.665     0.695
+        heuristic (m=1.0)             0.645     0.670
+        heuristic (m=2.0)             0.615     0.645
+        mpc (q=0.95)                  0.700     0.765
+        ppo_lag (E[c]<=0.005)         0.660     0.675
+agreement (any slice): 0.942

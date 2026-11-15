@@ -12,14 +12,13 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 
 from safeslice.baselines import train_cost_model
-from safeslice.common import ALGOS, RUNS, SEEDS, build_safety, load_splits
-from safeslice.env import EnvConfig
+from safeslice.common import ALGOS, RUNS, SEEDS, build_safety, env_config, load_splits
 from safeslice.ppo import Policy, train
 
 
 def run_one(algo: str, seed: int, updates: int) -> str:
     splits = load_splits()
-    cfg = EnvConfig()
+    cfg = env_config(splits)
     pc = replace(ALGOS[algo], seed=seed, updates=updates)
     out = RUNS / algo / f"seed{seed}"
     path = train(splits["train"], cfg, pc, out, log_every=25)
@@ -40,14 +39,14 @@ def main():
         splits = load_splits()
         for s in SEEDS if a.seed is None else [a.seed]:
             out = RUNS / "safeslice_ppo" / f"seed{s}"
-            train_cost_model(Policy.load(out / "model.pt"), splits["train"], EnvConfig(), out / "cost_model.pt", seed=s)
+            train_cost_model(Policy.load(out / "model.pt"), splits["train"], env_config(splits), out / "cost_model.pt", seed=s)
         return
     algos = list(ALGOS) if a.algo == "all" else a.algo.split(",")
     seeds = SEEDS if a.seed is None else [a.seed]
 
     # Calibrate and record the safety components (train/val only).
     splits = load_splits()
-    fc, ver, det = build_safety(splits, EnvConfig())
+    fc, ver, det = build_safety(splits, env_config(splits))
     RUNS.mkdir(exist_ok=True)
     (RUNS / "safety_calibration.json").write_text(json.dumps(
         {"forecaster": fc.state(), "detector_h": det.h, "detector_delta": det.delta}, indent=1))
