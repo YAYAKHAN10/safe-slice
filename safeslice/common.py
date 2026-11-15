@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import os
+import pickle
 from pathlib import Path
 
 import numpy as np
 
+from .baselines import QuantileForecaster
 from .env import EnvConfig
 from .ppo import PPOConfig
 from .safety import ShiftDetector, UpperForecaster, Verifier
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "data" / "processed" / "slices.npz"
-RUNS = ROOT / "runs"
-RESULTS = ROOT / "results"
+# Dataset: milan (default, original paths) or another region built by data/build_dataset.py,
+# selected with SAFESLICE_DATASET=<name>; its models and results live in runs/<name>, results/<name>.
+DATASET = os.environ.get("SAFESLICE_DATASET", "milan")
+_sub = "" if DATASET == "milan" else DATASET
+DATA = ROOT / "data" / "processed" / ("slices.npz" if DATASET == "milan" else f"{DATASET}.npz")
+RUNS = ROOT / "runs" / _sub
+RESULTS = ROOT / "results" / _sub
 SEEDS = list(range(10))
 
 # Learned allocators. Constraint limits are per-step SLA-shortfall cost (in [0, 1]).
@@ -48,10 +54,28 @@ def load_splits() -> dict[str, np.ndarray]:
     return {k: z[k] for k in z.files}
 
 
-def build_safety(splits: dict, cfg: EnvConfig) -> tuple[UpperForecaster, Verifier, ShiftDetector]:
-    """Safety model + verifier + detector are calibrated on train/val only (never on test)."""
-    fc = UpperForecaster(level=0.97).fit(splits["train"], cfg, seed=0)
-    ver = Verifier(cfg, fc)
+def env_config(splits: dict) -> EnvConfig:
+    """Capacity B = p95 of the training total demand (rounded up), so capacity binds on every dataset."""
+    return EnvConfig(B=float(np.ceil(np.quantile(splits["train"].sum(2), 0.95))))
+
+
+def quantile_forecaster(splits: dict, cfg: EnvConfig) -> QuantileForecaster:
+    """The MPC baseline's forecaster, fitted on train once and cached in runs/."""
+    path = RUNS / "quantile_forecaster.pkl"
+    if path.exists():
+        return pickle.loads(path.read_bytes())
+    qf = QuantileForecaster().fit(splits["train"], cfg)
+    RUNS.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(pickle.dumps(qf))
+    return qf
+
+
+def build_safety(splits: dict, cfg: EnvConfig, level: float = 0.97, gamma: float = 0.05
+                 ) -> tuple[UpperForecaster, Verifier, ShiftDetector]:
+    """Safety model + verifier + detector are calibrated on train/val only (never on test).
+    level = 1 - alpha of the upper forecast; gamma = ACI step (defaults: the frozen operating point)."""
+    fc = UpperForecaster(level=level).fit(splits["train"], cfg, seed=0)
+    ver = Verifier(cfg, fc, gamma=gamma)
     det = ShiftDetector().fit(splits["train"], cfg, seed=0)
     det.calibrate(splits["val"], cfg, target_fa=0.10, seed=1)
     return fc, ver, det

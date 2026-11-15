@@ -26,8 +26,8 @@ import pandas as pd
 
 from evaluate import TEST_SPLITS, methods_for_seed, split_data, static_methods
 from safeslice.agent import GroqLLM, LLMOnlyAgent, LLMPlanner, SafeSliceAgent
-from safeslice.common import RESULTS, RUNS, build_safety, load_env_file, load_splits
-from safeslice.env import EnvConfig, Surge
+from safeslice.common import RESULTS, RUNS, build_safety, env_config, load_env_file, load_splits
+from safeslice.env import Surge
 from safeslice.ppo import Policy
 from safeslice.runner import episode_metrics, rollout
 
@@ -49,8 +49,8 @@ def main():
     ap.add_argument("--min-interval", type=float, default=5.0, help="seconds between API calls (free tier: 8k tokens/min)")
     a = ap.parse_args()
     load_env_file()
-    cfg = EnvConfig()
     splits = load_splits()
+    cfg = env_config(splits)
     fc, ver, det = build_safety(splits, cfg)
     llm = GroqLLM(a.model, cache_path=RESULTS / "llm_cache.jsonl", min_interval=a.min_interval)
     P = {k: Policy.load(RUNS / k / "seed0" / "model.pt", cfg.B) for k in ["ppo_cvar", "ppo_cvar_cons"]}

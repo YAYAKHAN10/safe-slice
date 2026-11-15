@@ -3,6 +3,7 @@
 __pycache__/
 data/raw/
 data/processed/days/
+data/processed/trentino_days/
 *.pyc
 node_modules/
 .pytest_cache/

@@ -1,0 +1,3 @@
+oracle                   {'free-form': 1.0, 'templated': 1.0, 'unsafe/invalid': 1.0}
+regex                    {'free-form': 0.667, 'templated': 0.975, 'unsafe/invalid': 1.0}
+LLM gpt-oss-120b         {'free-form': 0.9, 'templated': 0.975, 'unsafe/invalid': 1.0}

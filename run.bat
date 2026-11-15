@@ -20,6 +20,8 @@ echo [4/5] Evaluating all trained methods on all test splits...
 echo [5/5] LLM experiments (replayed from results\llm_cache.jsonl, no API key needed) and report...
 .venv\Scripts\python evaluate_llm.py --per-split 4 --only "Safe-Slice (LLM planner)" || (pause & exit /b 1)
 .venv\Scripts\python evaluate_llm.py --per-split 1 --splits id_test --only "LLM-only [1],[2] (no verifier)" || (pause & exit /b 1)
+.venv\Scripts\python evaluate_intents.py --models openai/gpt-oss-20b,openai/gpt-oss-120b,qwen/qwen3.8-27b
+.venv\Scripts\python sensitivity.py
 .venv\Scripts\python make_report.py
 
 echo.

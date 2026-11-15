@@ -79,8 +79,7 @@ class UpperForecaster:
 class VerifyReport:
     repaired: np.ndarray        # (N,) bool - proposal changed
     change: np.ndarray          # (N,) L1 change in Mbps
-    infeasible: np.ndarray      # (N,) bool - floors exceed B, margins shrunk
-    capacity_fixed: np.ndarray  # (N,) bool - proposal exceeded B
+    infeasible: np.ndarray      # (N,) bool - floors exceed B
 
 
 class Verifier:
@@ -102,26 +101,36 @@ class Verifier:
         return np.stack([c.embb_sla * d[:, 0], d[:, 1] + c.urllc_headroom,
                          np.maximum(0.0, queue + d[:, 2] - c.mmtc_qmax)], 1)
 
-    def floors(self, last_demand: np.ndarray, queue: np.ndarray, margin=1.0, t: int = 0) -> np.ndarray:
-        """SLA floors for step t from the demand of step t-1. Call once per step (it updates ACI)."""
+    def floors(self, last_demand: np.ndarray, queue: np.ndarray, margin=1.0, t: int = 0,
+               min_demand: np.ndarray | float = 0.0) -> np.ndarray:
+        """SLA floors for step t from the demand of step t-1. Call once per step (it updates ACI).
+        `min_demand` (from operator intents) can only raise the demand forecast, never lower it."""
         self._adapt(last_demand, t)
         self._up = self.fc.upper(last_demand, 1.0, t, self.theta)
         self.pt = self._needs(self.fc.point(last_demand, t), queue)      # used if floors do not fit
-        return self._needs(self.fc.upper(last_demand, margin, t, self.theta), queue)
+        return self._needs(np.maximum(self.fc.upper(last_demand, margin, t, self.theta), min_demand), queue)
 
     def project(self, x: np.ndarray, floors: np.ndarray, pt: np.ndarray | None = None,
-                defer: bool = False) -> tuple[np.ndarray, VerifyReport]:
-        """pt: point-forecast needs. If the floors exceed B: keep the proposal (defer) or shrink towards pt."""
+                defer: bool = False, priority: np.ndarray | None = None) -> tuple[np.ndarray, VerifyReport]:
+        """pt: point-forecast needs. If the floors exceed B: keep the proposal (defer) or shrink towards pt.
+        priority (N,): slice an operator intent protects (-1: none); when deferring, that slice still
+        gets its floor and the other slices share the rest in the proposal's proportions."""
         B = self.cfg.B
         x = np.clip(np.nan_to_num(np.asarray(x, dtype=np.float64), nan=0.0), 0.0, None)
         pt = np.zeros_like(floors) if pt is None else np.minimum(pt, floors)
-        cap_fixed = x.sum(1) > B + 1e-6
         out = np.empty_like(x)
         infeasible = floors.sum(1) > B
         for i in range(len(x)):
             m = floors[i]
             if infeasible[i] and defer:
-                out[i] = x[i] * min(1.0, B / max(x[i].sum(), 1e-9))
+                k = -1 if priority is None else int(priority[i])
+                if 0 <= k and m[k] <= B:
+                    y = x[i].copy(); y[k] = max(x[i, k], m[k])
+                    rest = np.arange(3) != k
+                    y[rest] *= min(1.0, (B - y[k]) / max(y[rest].sum(), 1e-9))
+                    out[i] = y
+                else:
+                    out[i] = x[i] * min(1.0, B / max(x[i].sum(), 1e-9))
                 continue
             if infeasible[i]:
                 p = pt[i]
@@ -145,7 +154,7 @@ class Verifier:
                     hi = lam
             out[i] = np.maximum(m, x[i] - hi)
         change = np.abs(out - x).sum(1)
-        return out, VerifyReport(change > 1e-6, change, infeasible, cap_fixed)
+        return out, VerifyReport(change > 1e-6, change, infeasible)
 
 
 class ShiftDetector:

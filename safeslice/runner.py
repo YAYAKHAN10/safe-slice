@@ -24,7 +24,8 @@ def rollout(controller, demands: np.ndarray, cfg: EnvConfig, episodes: np.ndarra
     is_agent = hasattr(controller, "act")
     if is_agent:
         controller.reset(env)
-    rec = {k: [] for k in ["cost", "viol", "util", "reward", "lat_u", "repaired", "rescaled", "dec_ms", "llm_s", "idle", "flag"]}
+    rec = {k: [] for k in ["cost", "viol", "reward", "lat_u", "repaired", "rescaled", "dec_ms", "llm_s", "idle", "flag",
+                                "alloc", "demand", "queue"]}
     done = False
     llm = getattr(controller, "llm", None) or getattr(getattr(controller, "planner", None), "llm", None)
     while not done:
@@ -41,13 +42,15 @@ def rollout(controller, demands: np.ndarray, cfg: EnvConfig, episodes: np.ndarra
         # decision latency per episode: shared (vectorised) compute split across episodes, plus that
         # episode's own LLM API latency (rate-limit pacing of the free tier is not counted)
         dec_ms = (wall / env.N + llm_s) * 1000
+        q0 = env.q.copy()
         obs, r, c, done, info = env.step(alloc)
         if is_agent:
             controller.observe_outcome(info, repaired)
-        rec["cost"].append(c); rec["viol"].append(info["viol"]); rec["util"].append(info["util"])
+        rec["cost"].append(c); rec["viol"].append(info["viol"])
         rec["reward"].append(r); rec["lat_u"].append(info["latency_u"]); rec["repaired"].append(repaired)
         rec["rescaled"].append(info["rescaled"]); rec["dec_ms"].append(dec_ms); rec["llm_s"].append(llm_s)
         rec["idle"].append(info["idle"] / cfg.B)
+        rec["alloc"].append(info["alloc"]); rec["demand"].append(info["demand"]); rec["queue"].append(q0)
         rec["flag"].append(getattr(controller, "last_flags", np.zeros((env.N, 3), bool)))
     out = {k: np.array(v) for k, v in rec.items()}   # (T', N, ...) arrays
     out["t0"] = env.t0
@@ -77,7 +80,6 @@ def episode_metrics(r: dict, surge: Surge | None = None) -> list[dict]:
             "mean_cost": float(r["cost"][:, i].mean()),
             "cvar95_cost": cvar(r["cost"][:, i]),
             "max_cost": float(r["cost"][:, i].max()),
-            "util": float(r["util"][:, i].mean()),
             "best_effort": float(r["idle"][:, i].mean()),
             "reward": float(r["reward"][:, i].mean()),
             "urllc_p99_ms": float(np.quantile(r["lat_u"][:, i], 0.99)),

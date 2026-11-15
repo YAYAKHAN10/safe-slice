@@ -14,13 +14,11 @@ capacity (newsvendor trade-off). This is exactly where average-cost vs tail-risk
 (CVaR) constraints behave differently.
 
 The environment is vectorised in numpy (N parallel episodes) for fast PPO training.
-A thin Gymnasium wrapper (SliceGymEnv) is provided for API compatibility.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-import gymnasium as gym
 import numpy as np
 
 SLICES = ("eMBB", "URLLC", "mMTC")
@@ -152,7 +150,7 @@ class SliceEnv:
         info = {
             "demand": d, "alloc": x, "served": served, "idle": idle, "latency_u": lat, "queue_m": q_new,
             "viol": np.stack([viol_e, viol_u, viol_m], 1), "short": np.stack([short_e, short_u, short_m], 1),
-            "cost": cost, "rescaled": over, "util": (served) / c.B, "t": self.t,
+            "cost": cost, "rescaled": over, "t": self.t,
         }
         # advance
         self.q = q_new
@@ -165,27 +163,3 @@ class SliceEnv:
     @property
     def last_demand(self) -> np.ndarray:
         return self.hist[:, -1]
-
-
-class SliceGymEnv(gym.Env):
-    """Single-episode Gymnasium view of SliceEnv. Action = 4 logits -> softmax share of B
-    for [eMBB, URLLC, mMTC, best-effort]. The SLA cost is returned in info['cost']."""
-
-    metadata = {"render_modes": []}
-
-    def __init__(self, demands: np.ndarray, cfg: EnvConfig | None = None, seed: int = 0):
-        self.inner = SliceEnv(demands, cfg, n_envs=1, seed=seed)
-        cfg = self.inner.cfg
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (cfg.obs_dim,), np.float32)
-        self.action_space = gym.spaces.Box(-5.0, 5.0, (4,), np.float32)
-
-    def reset(self, *, seed=None, options=None):
-        super().reset(seed=seed)
-        return self.inner.reset()[0], {}
-
-    def step(self, action):
-        a = np.asarray(action, dtype=np.float64)
-        share = np.exp(a - a.max()); share /= share.sum()
-        obs, r, c, done, info = self.inner.step(share[None, :3] * self.inner.cfg.B)
-        info = {k: (v[0] if isinstance(v, np.ndarray) and v.ndim >= 1 else v) for k, v in info.items()}
-        return obs[0], float(r[0]), bool(done), False, info

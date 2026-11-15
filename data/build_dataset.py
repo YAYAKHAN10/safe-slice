@@ -1,6 +1,10 @@
-"""Turn the aggregated Milan day arrays into per-episode slice demand traces and splits.
+"""Turn the aggregated day arrays into per-episode slice demand traces and splits.
 
-Sites: the 100x100 Milan grid is grouped into 4x4 blocks -> 625 sites (~1.5 km^2, a macro-cell site).
+    python data/build_dataset.py                              # Milan  -> data/processed/slices.npz
+    SAFESLICE_DATASET=trentino python data/build_dataset.py   # Trentino -> data/processed/trentino.npz
+
+Sites: Milan's 100x100 grid (235 m cells) is grouped into 4x4 blocks -> 625 sites (~0.9 km^2, a
+macro-cell site). Trentino's 117x98 grid already has ~1 km^2 cells, so each cell is one site.
 Slice mapping: eMBB <- internet, URLLC <- calls, mMTC <- SMS.
 Scaling: demand_k(s,t) = BASE_k * raw_k(s,t) / (G_k * a_s)
     G_k : mean of slice-k activity over all candidate sites on training days (global unit)
@@ -20,13 +24,17 @@ The synthetic surge split is generated at evaluation time from id_test (see eval
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-DAYS_DIR = ROOT / "data" / "processed" / "days"
-OUT = ROOT / "data" / "processed" / "slices.npz"
+# name: (days folder, output file, grid rows, grid cols, block size)
+DATASETS = {"milan": ("days", "slices.npz", 100, 100, 4), "trentino": ("trentino_days", "trentino.npz", 98, 117, 1)}
+_days, _out, ROWS, COLS, BLOCK = DATASETS[os.environ.get("SAFESLICE_DATASET", "milan")]
+DAYS_DIR = ROOT / "data" / "processed" / _days
+OUT = ROOT / "data" / "processed" / _out
 
 TRAIN = ["2013-11-04", "2013-11-05", "2013-11-06", "2013-11-07", "2013-11-08", "2013-11-11", "2013-11-12",
          "2013-11-13", "2013-11-14", "2013-11-15", "2013-11-18", "2013-11-19", "2013-11-20"]
@@ -36,14 +44,13 @@ HOLIDAY = ["2013-12-24", "2013-12-25", "2013-12-26", "2013-12-31", "2014-01-01"]
 BASE = np.array([45.0, 12.0, 8.0])  # mean Mbps for eMBB, URLLC, mMTC at a typical site
 N_ID, N_HOT = 64, 24
 HOT_BAND = (1.2, 1.5)  # spatial-shift sites: load relative to the mean ID site (training period)
-BLOCK = 4
-NS = 100 // BLOCK
 SEED = 7
 
 
 def to_sites(arr: np.ndarray) -> np.ndarray:
-    """(10000,144,3) [sms, call, internet] -> (NS*NS,144,3) [eMBB, URLLC, mMTC]."""
-    a = arr.reshape(NS, BLOCK, NS, BLOCK, 144, 3).sum((1, 3)).reshape(NS * NS, 144, 3)
+    """(cells,144,3) [sms, call, internet] -> (sites,144,3) [eMBB, URLLC, mMTC]."""
+    R, C = ROWS // BLOCK, COLS // BLOCK
+    a = arr.reshape(R, BLOCK, C, BLOCK, 144, 3).sum((1, 3)).reshape(R * C, 144, 3)
     return a[..., [2, 1, 0]]
 
 
@@ -82,8 +89,7 @@ def main():
                               ("temporal_shift", HOLIDAY, id_sites), ("spatial_shift", TEST, hot_sites)]:
         splits[name], meta[name] = episodes(days, sites)
         d = splits[name]
-        print(f"{name:15s} episodes={len(d):4d} mean={d.mean((0, 1)).round(1)} p95_total={np.quantile(d.sum(2), 0.95):.1f}"
-              f" frac_total>110={np.mean(d.sum(2) > 110):.3f}")
+        print(f"{name:15s} episodes={len(d):4d} mean={d.mean((0, 1)).round(1)} p95_total={np.quantile(d.sum(2), 0.95):.1f}")
     np.savez_compressed(OUT, **splits)
     (OUT.with_suffix(".json")).write_text(json.dumps({
         "slices": ["eMBB", "URLLC", "mMTC"], "base_mbps": BASE.tolist(), "G": G.tolist(),

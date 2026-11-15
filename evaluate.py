@@ -16,8 +16,8 @@ import time
 import pandas as pd
 
 from safeslice.agent import RulePlanner, SafeSliceAgent
-from safeslice.baselines import CostModelShield, EqualSplit, Oracle, PriorityHeuristic, Proportional
-from safeslice.common import ALGOS, RESULTS, RUNS, SEEDS, build_safety, load_splits
+from safeslice.baselines import ChanceMPC, CostModelShield, EqualSplit, Oracle, PriorityHeuristic, Proportional
+from safeslice.common import ALGOS, RESULTS, RUNS, SEEDS, build_safety, env_config, load_splits, quantile_forecaster
 from safeslice.env import EnvConfig
 from safeslice.ppo import Policy
 from safeslice.runner import episode_metrics, make_surge, pooled_metrics, rollout
@@ -25,6 +25,7 @@ from safeslice.safety import Verifier
 
 TEST_SPLITS = ["id_test", "temporal_shift", "spatial_shift", "surge"]
 HEURISTIC_MARGINS = [1.0, 1.25, 1.5, 2.0]
+MPC_TARGETS = [0.8, 0.9, 0.95, 0.99]
 SAFE_SLICE = "Safe-Slice (rule planner)"
 
 
@@ -66,10 +67,12 @@ def methods_for_seed(seed: int, cfg: EnvConfig, fc, ver, det) -> dict:
     }
 
 
-def static_methods(cfg, ver) -> dict:
+def static_methods(cfg, ver, qf=None) -> dict:
+    """Seed-independent baselines; the MPC family is included when its quantile forecaster is given."""
+    mpc = {f"mpc (q={q})": (lambda q=q: ChanceMPC(qf, ver, q)) for q in MPC_TARGETS} if qf is not None else {}
     return {"equal split": lambda: EqualSplit(cfg), "proportional": lambda: Proportional(cfg),
             **{f"heuristic (m={m})": (lambda m=m: PriorityHeuristic(ver, margin=m)) for m in HEURISTIC_MARGINS},
-            "oracle (perfect forecast)": lambda: Oracle(cfg)}
+            **mpc, "oracle (perfect forecast)": lambda: Oracle(cfg)}
 
 
 def split_data(splits, name):
@@ -80,8 +83,8 @@ def split_data(splits, name):
 
 
 def main():
-    cfg = EnvConfig()
     splits = load_splits()
+    cfg = env_config(splits)
     fc, ver, det = build_safety(splits, cfg)
     rows, pooled = [], []
 
@@ -96,7 +99,7 @@ def main():
             print(f"{method:36s} seed={seed} {sp:15s} viol={r['viol'].any(2).mean():.3f} "
                   f"reward={r['reward'].mean():.3f} ({time.time() - t0:.1f}s)", flush=True)
 
-    for name, f in static_methods(cfg, ver).items():
+    for name, f in static_methods(cfg, ver, quantile_forecaster(splits, cfg)).items():
         run(name, -1, f)
     for seed in SEEDS:
         for name, f in methods_for_seed(seed, cfg, fc, ver, det).items():
