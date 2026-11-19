@@ -33,15 +33,28 @@ DEFAULT_PLAN = {"allocator": "nominal", "margin": {"eMBB": 1.0, "URLLC": 1.0, "m
 
 
 # --------------------------------------------------------------------------- LLM client
+def groq_keys() -> list[str]:
+    """API keys in fallback order: GROQ_API_KEY, then GROQ_API_KEY_2, GROQ_API_KEY_3, ..."""
+    keys, n = [os.environ.get("GROQ_API_KEY", "")], 2
+    while os.environ.get(f"GROQ_API_KEY_{n}"):
+        keys.append(os.environ[f"GROQ_API_KEY_{n}"]); n += 1
+    return [k.strip() for k in keys if k and k.strip()]
+
+
 class GroqLLM:
     """Groq chat client with retries, rate-limit handling, JSON output and a disk cache
-    (so interrupted evaluations can resume without re-spending tokens)."""
+    (so interrupted evaluations can resume without re-spending tokens).
+
+    Several API keys can be given (see `groq_keys`). When the active key is rate-limited the
+    client switches to the key that becomes available soonest, and only waits when every key
+    is limited. An invalid key is skipped for the rest of the run."""
 
     def __init__(self, model: str, cache_path: str | Path | None = None, min_interval: float = 4.5,
                  temperature: float = 0.0):
         from groq import Groq
-        key = os.environ.get("GROQ_API_KEY")
-        self.client = Groq(api_key=key) if key else None   # no key -> replay cache only
+        self.clients = [Groq(api_key=k) for k in groq_keys()]   # none -> replay cache only
+        self.ready_at = [0.0] * len(self.clients)   # time.time() until which each key is limited
+        self.active = 0
         self.model, self.temperature, self.min_interval = model, temperature, min_interval
         self.cache_path = Path(cache_path) if cache_path else None
         self.cache: dict[str, Any] = {}
@@ -54,6 +67,26 @@ class GroqLLM:
         self.tokens = 0
         self.busy = 0.0   # wall seconds inside __call__ (API, pacing waits, retries)
 
+    @property
+    def client(self):
+        return self.clients[self.active] if self.clients else None
+
+    def _pick_key(self) -> None:
+        """Make the soonest-available key active and wait until it is usable."""
+        now = time.time()
+        if self.ready_at[self.active] <= now:
+            return
+        best = min(range(len(self.clients)), key=lambda j: self.ready_at[j])
+        if best != self.active:
+            print(f"[GroqLLM] key {self.active + 1} rate-limited "
+                  f"({(self.ready_at[self.active] - now) / 60:.1f} min) -> using key {best + 1}", flush=True)
+            self.active = best
+        if self.ready_at[best] == float("inf"):
+            raise RuntimeError("Every Groq API key was rejected as invalid.")
+        wait = self.ready_at[best] - now
+        if wait > 0:
+            time.sleep(min(wait, 600))
+
     def __call__(self, system: str, user: str, key: str) -> tuple[dict, float, bool]:
         """Returns (parsed_json, latency_s, from_cache). Latency of cached calls is the
         latency measured when the call was originally made."""
@@ -61,7 +94,7 @@ class GroqLLM:
         if key in self.cache:
             rec = self.cache[key]
             return rec["out"], rec["latency"], True
-        if self.client is None:
+        if not self.clients:
             raise RuntimeError("GROQ_API_KEY is not set and this prompt is not in the cache "
                                "(results/llm_cache.jsonl). Add a key to .env to make new LLM calls.")
         t_first = time.perf_counter()
@@ -73,6 +106,7 @@ class GroqLLM:
     def _call(self, system, user, key, t_first):
         bad_json = 0
         for attempt in range(40):
+            self._pick_key()
             wait = self.min_interval - (time.time() - self._last)
             if wait > 0:
                 time.sleep(wait)
@@ -102,12 +136,21 @@ class GroqLLM:
                         lat = time.perf_counter() - t_first
                         return self._store(key, {"_error": "invalid_json"}, lat, 0), lat, False
                     continue
-                m = re.search(r"try again in (?:(\d+)m)?([\d.]+)(m?s)", msg)
+                if "invalid_api_key" in msg or "Error code: 401" in msg:
+                    print(f"[GroqLLM] key {self.active + 1} is invalid, skipping it", flush=True)
+                    self.ready_at[self.active] = float("inf")
+                    continue
+                m = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m)?([\d.]+)(m?s)", msg)
                 if m:
-                    delay = float(m.group(1) or 0) * 60 + float(m.group(2)) / (1000 if m.group(3) == "ms" else 1)
+                    delay = (float(m.group(1) or 0) * 3600 + float(m.group(2) or 0) * 60
+                             + float(m.group(3)) / (1000 if m.group(4) == "ms" else 1))
                 else:
                     delay = 2 ** min(attempt, 6)
-                if "rate_limit" not in msg and "429" not in msg and attempt >= 3:
+                if "rate_limit" in msg or "429" in msg:
+                    # mark this key as limited; the next attempt switches key or waits
+                    self.ready_at[self.active] = time.time() + delay + 0.5
+                    continue
+                if attempt >= 3:
                     break
                 time.sleep(min(delay + 0.5, 600))
         raise RuntimeError(f"LLM call failed after retries: {msg[:300]}")
@@ -214,6 +257,7 @@ class SafeSliceAgent:
     defer_infeasible: bool = True       # verifier keeps the proposal when its floors do not fit in B
     intents: list | None = None         # per episode: validated Intent or None (see intent.py)
     intent_priority: bool = False       # opt-in: intended slice keeps its floor when the floors do not fit
+    repair: Any = None                  # RiskRepair: risk-optimal allocation when the floors do not fit (v2)
     name: str = "safe_slice"
     log: list = field(default_factory=list)
 
@@ -305,7 +349,8 @@ class SafeSliceAgent:
         margin = np.array([[p["margin"][k] for k in SLICES] for p in self.plans])
         floors = self.verifier.floors(env.last_demand, env.q, margin, env.t, self._intent_demand())
         x, rep = self.verifier.project(s["proposal"], floors, self.verifier.pt, defer=self.defer_infeasible,
-                                       priority=self.intent_slice if self.intents is not None and self.intent_priority else None)
+                                       priority=self.intent_slice if self.intents is not None and self.intent_priority else None,
+                                       repair=self.repair)
         return {"action": x, "report": rep}
 
     def _intent_demand(self) -> np.ndarray | float:

@@ -1,0 +1,9 @@
+[qwen3.8-27b] C3 parse: {'free-form': 1.0, 'templated': 0.95, 'unsafe/invalid': 1.0} calls=160 tokens=44848
+[GroqLLM] key 1 rate-limited (0.0 min) -> using key 2
+[GroqLLM] key 2 rate-limited (0.1 min) -> using key 3
+[GroqLLM] key 3 rate-limited (0.1 min) -> using key 4
+[GroqLLM] key 4 rate-limited (0.2 min) -> using key 1
+[GroqLLM] key 1 rate-limited (0.1 min) -> using key 2
+[GroqLLM] key 2 rate-limited (0.4 min) -> using key 3
+[qwen3.8-27b] C4a LLM-only done: calls=725 tokens=281959
+[qwen3.8-27b] DONE: API calls 725, tokens 281959

@@ -1,0 +1,21 @@
+id_test: 1400 steps queued
+surge: 2800 steps queued
+C5 trentino id_test: Spearman rho = 0.964 (7 methods); per-step agreement 0.815
+C5 trentino surge: Spearman rho = 0.881 (7 methods); per-step agreement 0.978
+                                   env_viol  ns3_viol
+split   method                                       
+id_test Safe-Slice (rule planner)     0.270     0.435
+        Safe-Slice v2 (repair)        0.260     0.420
+        cvar_ppo (k=0.06)             0.275     0.440
+        heuristic (m=1.0)             0.330     0.485
+        heuristic (m=2.0)             0.285     0.455
+        mpc (q=0.95)                  0.385     0.535
+        ppo_lag (E[c]<=0.005)         0.290     0.450
+surge   Safe-Slice (rule planner)     0.800     0.830
+        Safe-Slice v2 (repair)        0.805     0.800
+        cvar_ppo (k=0.06)             0.800     0.830
+        heuristic (m=1.0)             0.875     0.875
+        heuristic (m=2.0)             0.880     0.875
+        mpc (q=0.95)                  0.895     0.920
+        ppo_lag (E[c]<=0.005)         0.815     0.835
+agreement (any slice): 0.896

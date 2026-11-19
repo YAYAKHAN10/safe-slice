@@ -15,17 +15,19 @@ def make_surge(n_episodes: int, seed: int = 123) -> Surge:
 
 
 def rollout(controller, demands: np.ndarray, cfg: EnvConfig, episodes: np.ndarray | None = None,
-            surge: Surge | None = None, seed: int = 1000) -> dict:
+            surge: Surge | None = None, seed: int = 1000, env: SliceEnv | None = None) -> dict:
     """controller: either an agent with reset(env)/act(obs)/observe_outcome(info, repaired),
-    or a plain callable f(obs, env) -> alloc."""
-    env = SliceEnv(demands, cfg, n_envs=len(demands), seed=seed, surge=surge)
+    or a plain callable f(obs, env) -> alloc. `env`: a prebuilt environment (e.g. the closed-loop
+    ns-3 environment of ns3_closed_loop.py); by default a SliceEnv over `demands`."""
+    if env is None:
+        env = SliceEnv(demands, cfg, n_envs=len(demands), seed=seed, surge=surge)
     eps = np.arange(len(demands)) if episodes is None else np.asarray(episodes)
     obs = env.reset(eps)
     is_agent = hasattr(controller, "act")
     if is_agent:
         controller.reset(env)
     rec = {k: [] for k in ["cost", "viol", "reward", "lat_u", "repaired", "rescaled", "dec_ms", "llm_s", "idle", "flag",
-                                "alloc", "demand", "queue"]}
+                                "alloc", "demand", "queue", "infeasible", "theta_top"]}
     done = False
     llm = getattr(controller, "llm", None) or getattr(getattr(controller, "planner", None), "llm", None)
     while not done:
@@ -52,6 +54,12 @@ def rollout(controller, demands: np.ndarray, cfg: EnvConfig, episodes: np.ndarra
         rec["idle"].append(info["idle"] / cfg.B)
         rec["alloc"].append(info["alloc"]); rec["demand"].append(info["demand"]); rec["queue"].append(q0)
         rec["flag"].append(getattr(controller, "last_flags", np.zeros((env.N, 3), bool)))
+        # Theorem 1 check: floors did not fit (rho) and ACI offset at its upper clip (bound not claimed)
+        rec["infeasible"].append(rep.infeasible if rep is not None else np.zeros(env.N, bool))
+        ver = getattr(controller, "verifier", None) or getattr(controller, "v", None)
+        th = getattr(ver, "theta", None)
+        rec["theta_top"].append(th >= 2.0 - 1e-9 if th is not None and np.shape(th) == (env.N, 3)
+                                else np.zeros((env.N, 3), bool))
     out = {k: np.array(v) for k, v in rec.items()}   # (T', N, ...) arrays
     out["t0"] = env.t0
     out["ep"] = eps

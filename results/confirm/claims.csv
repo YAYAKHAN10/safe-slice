@@ -1,0 +1,13 @@
+claim,dataset,cells,supported_here
+C6,milan,"{'confirm_surge': True, 'confirm_spatial': True}",True
+C11 vs mpc+shield,milan,{'confirm_surge': True},True
+C11 vs heuristic+repair (m=1.0),milan,{'confirm_surge': True},True
+C2+C8 vs priority heuristic,milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C2+C8 vs chance-constrained MPC,milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C2+C8 vs PPO-Lagrangian (avg-cost),milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+"C2+C8 vs CVaR-PPO, no verifier",milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C8 vs Saute-RL,milan,"{'confirm_surge': True, 'confirm_spatial': True}",True
+C8 vs PPO-PID Lagrangian,milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C9,milan,"{'confirm_id': 0.994, 'confirm_spatial': 0.997, 'confirm_surge': 0.999}",True
+C1,milan,holds 136800/136800,True
+C7 (Theorem 2),milan,max gap 0.0e+00,True

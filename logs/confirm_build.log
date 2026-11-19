@@ -1,0 +1,109 @@
+== 2026-11-19 17:16:12 start
+== 2026-11-19 17:16:12 download milan (15 confirmatory days)
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+2013-12-02: ok ([10686879.0, 11014112.0, 94354824.0])
+curl: (56) The requested URL returned error: 404
+2013-12-03: ok ([11250082.0, 11290503.0, 96978400.0])
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+2013-12-04: FAILED <HTTPError 404: 'Not Found'>
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+2013-12-05: FAILED CalledProcessError(56, ['curl', '-sSL', '--fail', '--retry', '3', '--retry-delay', '20', '-o', '/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/data/raw/2013-12-05.txt', 'https://dataverse.harvard.edu/api/v1/access/datafile/2674291?gbrecs=true&gbrids=201952753&until=2026-11-19T07:33:44.042&user=guest&method=GET&token=7b5f8e7e945a570f81ed46ea21102d76eb32598453029985fc3663701b2cc3bcc75e72267c5580ecbfa54bbf6831e7461036c727a16bbd22a4df30b577151b93'])
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+2013-12-06: FAILED <HTTPError 404: 'Not Found'>
+curl: (56) The requested URL returned error: 404
+2013-12-09: FAILED CalledProcessError(56, ['curl', '-sSL', '--fail', '--retry', '3', '--retry-delay', '20', '-o', '/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/data/raw/2013-12-09.txt', 'https://dataverse.harvard.edu/api/v1/access/datafile/2674313?gbrecs=true&gbrids=201954529&until=2026-11-19T07:43:50.490&user=guest&method=GET&token=2cfe9d6311d92b90084daab3deb13c5df44fe929c4cc631abdc48fd90ee64ff79cda1baba5676f1147a5deb9732ad1d011925038bb5e51cffacea53ada7a60b8'])
+curl: (56) The requested URL returned error: 404
+2013-12-10: ok ([11484546.0, 11290488.0, 99222320.0])
+2013-12-12: ok ([11630557.0, 11509062.0, 100394200.0])
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+2013-12-11: ok ([11561105.0, 11481567.0, 100531080.0])
+2013-12-13: FAILED <HTTPError 404: 'Not Found'>
+2013-12-16: ok ([11256495.0, 11868621.0, 88873072.0])
+curl: (56) The requested URL returned error: 404
+2013-12-17: ok ([10945068.0, 11734440.0, 91243688.0])
+curl: (56) The requested URL returned error: 404
+2013-12-19: ok ([11710336.0, 12092651.0, 91500224.0])
+2013-12-18: FAILED <HTTPError 404: 'Not Found'>
+2013-12-20: ok ([11592861.0, 12150498.0, 89303592.0])
+6 day(s) failed; re-run to retry (finished days are cached).
+2026-11-19 18:11:03 download milan attempt 1 incomplete; retrying in 15 min
+2013-12-02: cached
+2013-12-03: cached
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+2013-12-05: ok ([11410883.0, 11251697.0, 93895800.0])
+2013-12-04: FAILED <HTTPError 404: 'Not Found'>
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 404
+2013-12-06: FAILED <HTTPError 404: 'Not Found'>
+2013-12-10: cached
+2013-12-11: cached
+2013-12-12: cached
+curl: (56) The requested URL returned error: 404
+2013-12-09: ok ([11024253.0, 10863610.0, 94077832.0])
+2013-12-16: cached
+2013-12-17: cached
+curl: (56) The requested URL returned error: 404
+curl: (56) The requested URL returned error: 503
+2013-12-18: ok ([11061707.0, 11818762.0, 90265424.0])
+2013-12-19: cached
+2013-12-20: cached
+2013-12-13: ok ([11659047.0, 11648557.0, 93566144.0])
+2 day(s) failed; re-run to retry (finished days are cached).
+2026-11-19 18:50:24 download milan attempt 2 incomplete; retrying in 15 min
+2013-12-03: cached
+2013-12-02: cached
+2013-12-05: cached
+curl: (56) Recv failure: Connection reset by peer
+2013-12-06: ok ([11386828.0, 11285066.0, 93573800.0])
+2013-12-09: cached
+2013-12-10: cached
+2013-12-11: cached
+2013-12-12: cached
+2013-12-13: cached
+2013-12-16: cached
+2013-12-17: cached
+2013-12-18: cached
+2013-12-19: cached
+2013-12-20: cached
+2013-12-04: ok ([11332260.0, 11280925.0, 95442928.0])
+== 2026-11-19 19:12:31 build milan
+confirm_id      episodes= 960
+confirm_spatial episodes= 360
+saved /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/data/processed/confirm/milan.npz
+== 2026-11-19 19:12:31 download trentino (15 confirmatory days)
+dataset metadata: JSONDecodeError('Expecting value: line 1 column 1 (char 0)'); retrying in 30 s
+2013-12-02: ok ([2267214.0, 1778908.0, 12087951.0])
+2013-12-03: ok ([2310192.0, 1794319.0, 12270337.0])
+2013-12-05: ok ([2439595.0, 1848969.0, 12509498.0])
+2013-12-04: ok ([2345371.0, 1826658.0, 12262127.0])
+2013-12-06: ok ([2613280.0, 1964220.0, 13548235.0])
+2013-12-09: ok ([2556503.0, 1858839.0, 12827504.0])
+2013-12-10: ok ([2607711.0, 1903749.0, 12622359.0])
+2013-12-11: ok ([2671204.0, 1932946.0, 12761687.0])
+2013-12-12: ok ([2632149.0, 1931119.0, 12763127.0])
+2013-12-13: ok ([2734958.0, 1972481.0, 13071963.0])
+2013-12-16: ok ([2648882.0, 1941000.0, 12337282.0])
+2013-12-17: ok ([2563972.0, 1938255.0, 12483260.0])
+2013-12-18: ok ([2602998.0, 1933640.0, 12492353.0])
+2013-12-19: ok ([2741486.0, 1962882.0, 12544298.0])
+2013-12-20: ok ([2754165.0, 2048048.0, 13058930.0])
+== 2026-11-19 19:25:14 build trentino
+confirm_id      episodes= 960
+confirm_spatial episodes= 360
+saved /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/data/processed/confirm/trentino.npz
+== 2026-11-19 19:25:15 checks
+existing splits unchanged: OK
+milan: same ID and unseen sites as the development splits: OK
+trentino: same ID and unseen sites as the development splits: OK
+0226ed79fecf63f61ee4f591827658feb5504316c970f48ae2a913085f44d12a  data/processed/confirm/milan.npz
+e72b857e6c3d0a69999fb7f325ffd3266549f694d01277515aef01b885eecd14  data/processed/confirm/trentino.npz
+== 2026-11-19 19:25:15 DONE

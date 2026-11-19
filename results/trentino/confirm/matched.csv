@@ -1,0 +1,13 @@
+family,split,diff,p,n,p_holm,lower
+priority heuristic,confirm_surge,-0.08034173873077922,0.001953125,10,0.01171875,True
+chance-constrained MPC,confirm_surge,,1.0,0,1.0,False
+PPO-Lagrangian (avg-cost),confirm_surge,,1.0,0,1.0,False
+"CVaR-PPO, no verifier",confirm_surge,,1.0,0,1.0,False
+Saute-RL,confirm_surge,-0.05451437439304686,0.015625,7,0.0625,False
+PPO-PID Lagrangian,confirm_surge,-0.0295900569497102,0.00390625,9,0.01953125,True
+priority heuristic,confirm_spatial,-0.048773426022569934,0.001953125,10,0.01171875,True
+chance-constrained MPC,confirm_spatial,,1.0,0,1.0,False
+PPO-Lagrangian (avg-cost),confirm_spatial,,1.0,0,1.0,False
+"CVaR-PPO, no verifier",confirm_spatial,,1.0,0,1.0,False
+Saute-RL,confirm_spatial,-0.030586482258719225,0.03125,6,0.125,False
+PPO-PID Lagrangian,confirm_spatial,-0.014153424864209785,0.001953125,10,0.01171875,True

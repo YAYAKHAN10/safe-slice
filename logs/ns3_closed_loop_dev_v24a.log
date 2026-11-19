@@ -1,0 +1,29 @@
+Safe-Slice v2 (repair): done (104 ns-3 steps)
+Safe-Slice (rule planner): done (104 ns-3 steps)
+heuristic (m=2.0): done (104 ns-3 steps)
+/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/ns3_closed_loop.py:191: Pandas4Warning: The 'lsuffix' and 'rsuffix' keywords in DataFrame.join are deprecated and will be removed in a future version. Use the 'suffixes' keyword instead.
+  j = a.join(b, lsuffix="_a", rsuffix="_b", how="inner")
+/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/ns3_closed_loop.py:191: Pandas4Warning: The 'lsuffix' and 'rsuffix' keywords in DataFrame.join are deprecated and will be removed in a future version. Use the 'suffixes' keyword instead.
+  j = a.join(b, lsuffix="_a", rsuffix="_b", how="inner")
+/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/ns3_closed_loop.py:191: Pandas4Warning: The 'lsuffix' and 'rsuffix' keywords in DataFrame.join are deprecated and will be removed in a future version. Use the 'suffixes' keyword instead.
+  j = a.join(b, lsuffix="_a", rsuffix="_b", how="inner")
+                           viol_rate  cvar95
+method                                      
+Safe-Slice (rule planner)     0.9914  0.2848
+Safe-Slice v2 (repair)        1.0000  0.2963
+heuristic (m=2.0)             1.0000  0.2812
+flow-level, same episodes:
+                            viol_rate  cvar95
+method                                      
+Safe-Slice (rule planner)     0.2756  0.0804
+Safe-Slice v2 (repair)        0.2018  0.0625
+heuristic (m=2.0)             0.2737  0.0881
+C10 viol_rate: Safe-Slice v2 (repair) − heuristic (m=2.0) = +0.0000 (Wilcoxon p = 1, 4 pairs)
+C10 cvar95: Safe-Slice v2 (repair) − heuristic (m=2.0) = +0.0151 (Wilcoxon p = 0.875, 4 pairs)
+v1 vs h2 viol_rate: Safe-Slice (rule planner) − heuristic (m=2.0) = -0.0086 (Wilcoxon p = 1, 4 pairs)
+v1 vs h2 cvar95: Safe-Slice (rule planner) − heuristic (m=2.0) = +0.0036 (Wilcoxon p = 1, 4 pairs)
+C6 packet level viol_rate: Safe-Slice v2 (repair) − Safe-Slice (rule planner) = +0.0086 (Wilcoxon p = 1, 4 pairs)
+C6 packet level cvar95: Safe-Slice v2 (repair) − Safe-Slice (rule planner) = +0.0115 (Wilcoxon p = 0.625, 4 pairs)
+pooled CVaR95 Safe-Slice v2 (repair): 0.3581 [0.2383, 0.4230]
+pooled CVaR95 Safe-Slice (rule planner): 0.3391 [0.2199, 0.3707]
+pooled CVaR95 heuristic (m=2.0): 0.3740 [0.2051, 0.4396]

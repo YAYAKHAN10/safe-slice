@@ -38,6 +38,9 @@ class EnvConfig:
     hist: int = 6                 # demand history (steps) in the observation
     noise_std: float = 0.05       # multiplicative log-normal noise on top of the real trace
     T: int = 144                  # slots per day
+    # URLLC delay model: None = M/M/1 above (training model). A dict from runs/urllc_model.json
+    # (ns3_calibrate.py, decision D2) replaces it with the model fitted to 5G-LENA packet delays.
+    urllc_model: dict | None = None
 
     @property
     def urllc_headroom(self) -> float:
@@ -46,6 +49,47 @@ class EnvConfig:
     @property
     def obs_dim(self) -> int:
         return 3 * self.hist + 1 + 4 + 2
+
+    def urllc_latency(self, x: np.ndarray, d: np.ndarray) -> np.ndarray:
+        """Mean URLLC delay (ms) with allocation x and offered load d (Mbps), capped at urllc_lcap."""
+        m = self.urllc_model
+        if m is None:
+            gap = x - d
+            lat = np.where(gap > 0, self.urllc_c / np.maximum(gap, 1e-9), self.urllc_lcap)
+        else:
+            lat = urllc_model_latency(m, np.asarray(x, dtype=np.float64), np.asarray(d, dtype=np.float64), self.urllc_lcap)
+        return np.minimum(lat, self.urllc_lcap)
+
+    def urllc_need(self, d: np.ndarray) -> np.ndarray:
+        """Smallest allocation whose delay meets the SLA (L <= urllc_lmax)."""
+        if self.urllc_model is None:
+            return d + self.urllc_headroom
+        d = np.asarray(d, dtype=np.float64)
+        # latency is decreasing in x; with a fitted service scale s > 1 the need can be below d, so start at 0
+        lo, hi = np.zeros_like(d), d + 10 * self.urllc_headroom + 50.0
+        for _ in range(50):
+            mid = 0.5 * (lo + hi)
+            ok = self.urllc_latency(mid, d) <= self.urllc_lmax
+            hi, lo = np.where(ok, mid, hi), np.where(ok, lo, mid)
+        return hi
+
+
+def urllc_model_latency(m: dict, x: np.ndarray, d: np.ndarray, cap: float) -> np.ndarray:
+    """Delay of a fitted URLLC model (forms: 'mm1', 'md1', 'iso'; see ns3_calibrate.py)."""
+    p = m["params"]
+    s = p["s"]
+    mu = s * x
+    if m["form"] == "mm1":       # a + c / (s x - d)
+        gap = mu - d
+        return np.where(gap > 0, p["a"] + p["c"] / np.maximum(gap, 1e-9), cap)
+    if m["form"] == "md1":       # a + c (2 mu - d) / (2 mu (mu - d))   (M/D/1 sojourn time)
+        gap = mu - d
+        return np.where(gap > 0, p["a"] + p["c"] * (2 * mu - d) / (2 * np.maximum(mu, 1e-9) * np.maximum(gap, 1e-9)), cap)
+    if m["form"] == "iso":       # a + f(rho), f monotone (isotonic), rho = d / (s x)
+        rho = d / np.maximum(mu, 1e-9)
+        y = np.interp(rho, m["iso_x"], m["iso_y"])
+        return np.where(rho < 1.0, p["a"] + y, cap)
+    raise ValueError(m["form"])
 
 
 @dataclass
@@ -128,10 +172,8 @@ class SliceEnv:
         short_e = np.clip((c.embb_sla * de - xe) / np.maximum(de, 1e-6), 0, 1)
         viol_e = xe < c.embb_sla * de
         # URLLC (M/M/1 latency)
-        gap = xu - du
-        lat = np.where(gap > 0, c.urllc_c / np.maximum(gap, 1e-9), c.urllc_lcap)
-        lat = np.minimum(lat, c.urllc_lcap)
-        need_u = du + c.urllc_headroom
+        lat = c.urllc_latency(xu, du)
+        need_u = c.urllc_need(du)
         served_u = np.minimum(du, xu)
         short_u = np.clip((need_u - xu) / need_u, 0, 1)
         viol_u = lat > c.urllc_lmax
@@ -153,6 +195,7 @@ class SliceEnv:
             "cost": cost, "rescaled": over, "t": self.t,
         }
         # advance
+        self.last_cost = cost             # realised step cost (used by budget-tracking policies, e.g. Saute)
         self.q = q_new
         self.prev_alloc = np.concatenate([x, idle[:, None]], 1)
         self.hist = np.concatenate([self.hist[:, 1:], d[:, None]], 1)

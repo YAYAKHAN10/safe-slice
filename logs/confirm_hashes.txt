@@ -1,0 +1,2 @@
+0226ed79fecf63f61ee4f591827658feb5504316c970f48ae2a913085f44d12a  data/processed/confirm/milan.npz
+e72b857e6c3d0a69999fb7f325ffd3266549f694d01277515aef01b885eecd14  data/processed/confirm/trentino.npz

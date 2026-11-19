@@ -3,6 +3,7 @@ immediately aggregate each day into a compact array.
 
     python data/download.py                              # Milan (doi:10.7910/DVN/EGZHFV)
     SAFESLICE_DATASET=trentino python data/download.py   # Trentino (doi:10.7910/DVN/QLCABU)
+    python data/download.py --confirm                    # confirmatory days only (CONFIRM_DAYS)
 
 Each raw day file (~330 MB of TSV) has rows:
     cell_id, epoch_ms, country_code, sms_in, sms_out, call_in, call_out, internet
@@ -20,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -49,6 +51,13 @@ DAYS = [
     # temporal shift test (Christmas / St Stephen / New Year holidays)
     "2013-12-24", "2013-12-25", "2013-12-26", "2013-12-31", "2014-01-01",
 ]
+# Confirmatory test days (journal v2, ANALYSIS_PLAN_v2.md): weekdays Dec 2-20, never used before.
+# Downloaded only with --confirm; evaluated once, at the end.
+CONFIRM_DAYS = [
+    "2013-12-02", "2013-12-03", "2013-12-04", "2013-12-05", "2013-12-06",
+    "2013-12-09", "2013-12-10", "2013-12-11", "2013-12-12", "2013-12-13",
+    "2013-12-16", "2013-12-17", "2013-12-18", "2013-12-19", "2013-12-20",
+]
 
 
 def load_env() -> None:
@@ -60,10 +69,26 @@ def load_env() -> None:
                 os.environ.setdefault(k.strip(), v.strip())
 
 
+def _retry(fn, what: str, tries: int = 8):
+    """Harvard Dataverse sometimes answers 404/5xx for a while; back off 30 s, 60 s, ... (max 10 min)."""
+    for i in range(tries):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            if i == tries - 1:
+                raise
+            wait = min(30 * 2 ** i, 600)
+            print(f"{what}: {e!r}; retrying in {wait} s", flush=True)
+            time.sleep(wait)
+
+
 def file_ids() -> dict[str, int]:
     req = urllib.request.Request(f"{API}/datasets/:persistentId/?persistentId={DOI}", headers=UA)
-    with urllib.request.urlopen(req) as r:
-        meta = json.load(r)
+
+    def get():
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.load(r)
+    meta = _retry(get, "dataset metadata")
     ids = {}
     for f in meta["data"]["latestVersion"]["files"]:
         name = f["dataFile"]["filename"]  # sms-call-internet-<mi|tn>-2013-11-01.txt
@@ -102,10 +127,13 @@ def fetch_day(day: str, fid: int, email: str) -> str:
     if out.exists():
         return f"{day}: cached"
     raw = RAW / f"{day}.txt"
-    for attempt in range(3):
+    for attempt in range(5):
+        if attempt:
+            time.sleep(60 * attempt)   # the server is often briefly unavailable
         try:
             url = signed_url(fid, email)
-            subprocess.run(["curl", "-sSL", "--fail", "-o", str(raw), url], check=True)
+            subprocess.run(["curl", "-sSL", "--fail", "--retry", "3", "--retry-delay", "20",
+                            "-o", str(raw), url], check=True)
             arr = aggregate(raw)
             np.save(out, arr)
             raw.unlink(missing_ok=True)
@@ -124,11 +152,17 @@ def main() -> None:
     RAW.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     ids = file_ids()
+    days = CONFIRM_DAYS if "--confirm" in sys.argv[1:] else DAYS
     workers = int(os.environ.get("DL_WORKERS", "4"))
+    failed = 0
     with ThreadPoolExecutor(workers) as ex:
-        futs = [ex.submit(fetch_day, d, ids[d], email) for d in DAYS]
+        futs = [ex.submit(fetch_day, d, ids[d], email) for d in days]
         for f in as_completed(futs):
-            print(f.result(), flush=True)
+            res = f.result()
+            failed += "FAILED" in res
+            print(res, flush=True)
+    if failed:
+        sys.exit(f"{failed} day(s) failed; re-run to retry (finished days are cached).")
 
 
 if __name__ == "__main__":

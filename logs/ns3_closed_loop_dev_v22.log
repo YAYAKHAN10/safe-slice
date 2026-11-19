@@ -1,0 +1,20 @@
+Safe-Slice (rule planner): done (104 ns-3 steps)
+heuristic (m=2.0): done (104 ns-3 steps)
+cvar_ppo (k=0.06): done (104 ns-3 steps)
+/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/ns3_closed_loop.py:188: Pandas4Warning: The 'lsuffix' and 'rsuffix' keywords in DataFrame.join are deprecated and will be removed in a future version. Use the 'suffixes' keyword instead.
+  j = a.join(b, lsuffix="_ss", rsuffix="_h2", how="inner")
+                           viol_rate  cvar95
+method                                      
+Safe-Slice (rule planner)     0.9828  0.2917
+cvar_ppo (k=0.06)             1.0000  0.2970
+heuristic (m=2.0)             0.9922  0.2783
+flow-level, same episodes:
+                            viol_rate  cvar95
+method                                      
+Safe-Slice (rule planner)     0.2756  0.0804
+cvar_ppo (k=0.06)             0.3125  0.0816
+heuristic (m=2.0)             0.2737  0.0881
+C10 viol_rate: Safe-Slice − heuristic m=2 = -0.0094 (Wilcoxon p = 1, 4 pairs)
+C10 cvar95: Safe-Slice − heuristic m=2 = +0.0133 (Wilcoxon p = 1, 4 pairs)
+pooled CVaR95 Safe-Slice (rule planner): 0.2955 [0.2127, 0.3699]
+pooled CVaR95 heuristic (m=2.0): 0.2969 [0.2354, 0.3456]

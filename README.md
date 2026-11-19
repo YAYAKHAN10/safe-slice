@@ -93,7 +93,8 @@ python ns3_validate.py --steps 200 --procs 4     # results/ns3_steps.csv
 ```
 
 The LLM commands need no API key: all 977 responses (317 planner/LLM-only, 660 intent) are in `results/llm_cache.jsonl`. New prompts need
-`GROQ_API_KEY` in `.env`.
+`GROQ_API_KEY` in `.env`. Optional fallback keys `GROQ_API_KEY_2`, `GROQ_API_KEY_3`, ... are used in order when
+the active key hits a rate limit (or is invalid); the client only waits when every key is limited.
 
 ## Reproduce from scratch
 
@@ -175,3 +176,12 @@ Milan, original findings:
 * The verifier's infeasible-state rule was changed after a first test run; the rule was chosen on validation
   data with a pre-registered criterion (see `CHANGES.md`, M5b).
 * `safeslice_like [5]` is our re-implementation of the idea in our simulator, not the authors' code.
+
+## Large result files
+
+Ten per-episode result files exceed GitHub's size limits and are committed gzipped
+(`results/**/episodes.csv.gz`). Restore them before running the report or figure scripts:
+
+```bash
+find results -name "episodes.csv.gz" -exec gunzip -k {} \;
+```

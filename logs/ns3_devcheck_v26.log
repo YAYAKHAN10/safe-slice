@@ -1,0 +1,48 @@
+2026-11-19 19:55:40 recalibrate EFF (two-ray)
+iter 0: mid mean [2.6 2.6 2.6], served [0.873 0.237 0.742]
+iter 1: mid mean [1.4 1.4 1.4], served [0.965 0.437 0.84 ]
+iter 2: mid mean [1.25 0.8  0.8 ], served [1.012 0.592 0.903]
+iter 3: mid mean [1.55  0.5   0.575], served [0.965 0.713 0.931]
+iter 4: mid mean [1.55  0.388 0.462], served [0.961 0.835 0.95 ]
+iter 5: mid mean [1.55  0.331 0.444], served [0.98  0.856 0.993]
+iter 6: mid mean [1.559 0.331 0.462], served [0.963 0.892 0.988]
+EFF (Mbps/MHz): [1.545 0.303 0.453] 
+per placement:
+ [[2.26 0.61 0.28]
+ [1.18 0.28 0.24]
+ [2.11 0.46 0.24]
+ [1.14 0.28 0.88]
+ [2.56 0.2  0.46]
+ [0.8  0.2  0.61]
+ [0.99 0.2  0.46]
+ [1.33 0.2  0.46]]
+2026-11-19 19:58:09 development closed-loop run (4 validation surges)
+Safe-Slice v2 (repair): done (104 ns-3 steps)
+Safe-Slice (rule planner): done (104 ns-3 steps)
+heuristic (m=2.0): done (104 ns-3 steps)
+                           viol_rate  cvar95
+method                                      
+Safe-Slice (rule planner)     0.3795  0.1612
+Safe-Slice v2 (repair)        0.3545  0.2296
+heuristic (m=2.0)             0.5212  0.2460
+flow-level, same episodes:
+                            viol_rate  cvar95
+method                                      
+Safe-Slice (rule planner)     0.2756  0.0804
+Safe-Slice v2 (repair)        0.2018  0.0625
+heuristic (m=2.0)             0.2737  0.0881
+C10 viol_rate: Safe-Slice v2 (repair) − heuristic (m=2.0) = -0.1667 (Wilcoxon p = 0.25, 4 pairs)
+C10 cvar95: Safe-Slice v2 (repair) − heuristic (m=2.0) = -0.0164 (Wilcoxon p = 0.625, 4 pairs)
+v1 vs h2 viol_rate: Safe-Slice (rule planner) − heuristic (m=2.0) = -0.1417 (Wilcoxon p = 0.25, 4 pairs)
+v1 vs h2 cvar95: Safe-Slice (rule planner) − heuristic (m=2.0) = -0.0848 (Wilcoxon p = 0.125, 4 pairs)
+C6 packet level viol_rate: Safe-Slice v2 (repair) − Safe-Slice (rule planner) = -0.0250 (Wilcoxon p = 0.875, 4 pairs)
+C6 packet level cvar95: Safe-Slice v2 (repair) − Safe-Slice (rule planner) = +0.0684 (Wilcoxon p = 0.625, 4 pairs)
+pooled CVaR95 Safe-Slice v2 (repair): 0.2750 [0.1071, 0.3506]
+pooled CVaR95 Safe-Slice (rule planner): 0.2988 [0.0657, 0.3574]
+pooled CVaR95 heuristic (m=2.0): 0.3406 [0.1258, 0.3650]
+2026-11-19 20:44:06 pass criterion
+in-window violation rate per method: {'Safe-Slice (rule planner)': 0.404, 'Safe-Slice v2 (repair)': 0.365, 'heuristic (m=2.0)': 0.519} -> ok
+rho(x0/d0, eMBB delivered) = -0.241, rho(URLLC headroom, delay) = -0.182 -> FAIL
+repeat with fading run 1: verdict agreement 0.55 on 20 steps -> FAIL
+D3 development check (amendment v2.6): NOT INFORMATIVE
+2026-11-19 20:45:30 DONE

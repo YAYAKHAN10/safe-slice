@@ -22,8 +22,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from evaluate import SAFE_SLICE, methods_for_seed, split_data, static_methods
-from safeslice.common import RESULTS, ROOT, build_safety, env_config, load_splits, quantile_forecaster
+from evaluate import SAFE_SLICE, SAFE_SLICE_V2, methods_for_seed, split_data, static_methods
+from safeslice.common import DATASET, RESULTS, ROOT, build_safety, env_config, load_confirm, load_splits, quantile_forecaster
+from safeslice.runner import make_surge
 from safeslice.runner import rollout
 
 NS3_BIN = Path(os.environ.get("NS3_BIN", ROOT.parent / "ns3/ns-3-dev/build/scratch/ns3.48-safeslice-nr-optimized"))
@@ -54,15 +55,21 @@ def main():
     ap.add_argument("--steps", type=int, default=200, help="sampled steps per split")
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--sim", type=float, default=0.4, help="measured seconds per step")
+    ap.add_argument("--confirm", action="store_true", help="C5 re-test on the sealed splits (amendment v2.7)")
     a = ap.parse_args()
+    methods_list = METHODS + [SAFE_SLICE_V2] if a.confirm else METHODS
+    out_csv = RESULTS / "confirm" / "ns3_steps.csv" if a.confirm else RESULTS / "ns3_steps.csv"
     splits = load_splits()
     cfg = env_config(splits)
     fc, ver, det = build_safety(splits, cfg)
     methods = {**static_methods(cfg, ver, quantile_forecaster(splits, cfg)), **methods_for_seed(0, cfg, fc, ver, det)}
     rng = np.random.default_rng(0)
     cases, meta = [], []
+    if a.confirm:
+        C = load_confirm(f"ns3_validate.py --confirm (C5, amendment v2.7, {DATASET})")
+        src = {"id_test": (C["confirm_id"], None), "surge": (C["confirm_id"], make_surge(len(C["confirm_id"])))}
     for sp in ["id_test", "surge"]:
-        d, surge = split_data(splits, sp)
+        d, surge = src[sp] if a.confirm else split_data(splits, sp)
         T = cfg.T - cfg.hist
         if surge is None:
             ep, t = rng.integers(0, len(d), a.steps), rng.integers(0, T, a.steps)
@@ -70,7 +77,7 @@ def main():
             ep = rng.integers(0, len(d), a.steps)
             t = surge.start[ep] - cfg.hist + (rng.random(a.steps) * surge.length[ep]).astype(int)
             t = np.minimum(t, T - 1)
-        for name in METHODS:
+        for name in methods_list:
             r = rollout(methods[name](), d, cfg, surge=surge)
             for e, s in zip(ep, t):
                 x, dem, q = r["alloc"][s, e], r["demand"][s, e], r["queue"][s, e]
@@ -95,7 +102,14 @@ def main():
     df["ns3_viol2"] = df.q + df.d2 - df.thr2 > cfg.mmtc_qmax
     df["env_viol"] = df[[f"env_viol{k}" for k in range(3)]].any(axis=1)
     df["ns3_viol"] = df[[f"ns3_viol{k}" for k in range(3)]].any(axis=1)
-    df.to_csv(RESULTS / "ns3_steps.csv", index=False)
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out_csv, index=False)
+    if a.confirm:   # C5: Spearman of the methods' violation-rate rankings, flow level vs ns-3, per split
+        from scipy import stats
+        for sp, g in df.groupby("split"):
+            m = g.groupby("method")[["env_viol", "ns3_viol"]].mean()
+            print(f"C5 {DATASET} {sp}: Spearman rho = {stats.spearmanr(m.env_viol, m.ns3_viol).statistic:.3f} "
+                  f"({len(m)} methods); per-step agreement {(g.env_viol == g.ns3_viol).mean():.3f}")
     print(df.groupby(["split", "method"])[["env_viol", "ns3_viol"]].mean().round(3).to_string())
     print("agreement (any slice):", round((df.env_viol == df.ns3_viol).mean(), 3))
 

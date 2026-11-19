@@ -1,0 +1,4 @@
+[gpt-oss-120b] C3 parse: {'free-form': 0.9, 'templated': 0.975, 'unsafe/invalid': 1.0} calls=160 tokens=64428
+[GroqLLM] key 1 rate-limited (3.4 min) -> using key 2
+[gpt-oss-120b] C4a LLM-only done: calls=712 tokens=418226
+[gpt-oss-120b] DONE: API calls 712, tokens 418226

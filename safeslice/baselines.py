@@ -50,12 +50,12 @@ class Proportional:
 class PriorityHeuristic:
     name = "heuristic"
 
-    def __init__(self, verifier: Verifier, margin: float = 1.0):
-        self.v, self.margin = verifier, margin
+    def __init__(self, verifier: Verifier, margin: float = 1.0, repair=None):
+        self.v, self.margin, self.repair = verifier, margin, repair   # repair: RiskRepair (v2 ablation)
 
     def __call__(self, obs, env: SliceEnv):
         floors = self.v.floors(env.last_demand, env.q, self.margin, env.t)
-        x, _ = self.v.project(np.zeros_like(floors), floors, self.v.pt)
+        x, _ = self.v.project(np.zeros_like(floors), floors, self.v.pt, repair=self.repair)
         return x
 
 
@@ -105,15 +105,15 @@ class QuantileForecaster:
 class ChanceMPC:
     name = "mpc"
 
-    def __init__(self, qf: QuantileForecaster, verifier: Verifier, target: float = 0.95):
-        self.qf, self.v, self.target = qf, verifier, target
+    def __init__(self, qf: QuantileForecaster, verifier: Verifier, target: float = 0.95, margin: float = 1.0):
+        self.qf, self.v, self.target, self.margin = qf, verifier, target, margin   # margin: v2.8 extension
         self.ok = np.array(qf.LEVELS) <= target + 1e-9
 
     def __call__(self, obs, env: SliceEnv):
         needs = np.stack([self.v._needs(q, env.q) for q in self.qf.predict(env.hist, env.t)])   # (L, N, 3)
         fit = (needs.sum(2) <= env.cfg.B) & self.ok[:, None]
         lvl = np.where(fit.any(0), len(self.ok) - 1 - np.argmax(fit[::-1], 0), 0)
-        x = needs[lvl, np.arange(env.N)]
+        x = needs[lvl, np.arange(env.N)] * self.margin
         return x * np.minimum(1.0, env.cfg.B / x.sum(1))[:, None]
 
 
@@ -127,7 +127,7 @@ class Oracle:
 
     def __call__(self, obs, env: SliceEnv):
         c, d = self.cfg, env._noisy(env.ep, env.t)   # same draw the env applies at this step
-        need = np.stack([c.embb_sla * d[:, 0], d[:, 1] + c.urllc_headroom,
+        need = np.stack([c.embb_sla * d[:, 0], c.urllc_need(d[:, 1]),
                          np.maximum(0.0, env.q + d[:, 2] - c.mmtc_qmax)], 1) + 1e-6
         x = need.copy()
         x[:, 1] = np.minimum(need[:, 1], c.B)               # URLLC first, then the rest pro rata

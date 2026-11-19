@@ -1,0 +1,9 @@
+claim,dataset,cells,supported_here
+C6,milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C11 vs mpc+shield,milan,{'confirm_surge': False},False
+C11 vs heuristic+repair (m=1.0),milan,{'confirm_surge': False},False
+C2+C8 vs priority heuristic,milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C2+C8 vs PPO-Lagrangian (avg-cost),milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+"C2+C8 vs CVaR-PPO, no verifier",milan,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C9,milan,"{'confirm_id': 0.976, 'confirm_spatial': 1.0, 'confirm_surge': 0.952}",True
+C1,milan,holds 1728/1728,True

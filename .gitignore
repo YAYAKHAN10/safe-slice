@@ -8,3 +8,15 @@ data/processed/trentino_days/
 node_modules/
 .pytest_cache/
 .DS_Store
+
+# per-episode results > 50 MB: committed gzipped as episodes.csv.gz (gunzip -k to restore)
+results/confirm/mismatch/episodes.csv
+results/confirm/mm1/episodes.csv
+results/confirm/mm1_ext/episodes.csv
+results/trentino/confirm/mismatch/episodes.csv
+results/trentino/confirm/mm1/episodes.csv
+results/trentino/confirm/mm1_ext/episodes.csv
+results/trentino/urllc_aware/episodes.csv
+results/trentino/urllc_mismatch/episodes.csv
+results/urllc_aware/episodes.csv
+results/urllc_mismatch/episodes.csv

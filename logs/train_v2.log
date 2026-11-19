@@ -1,0 +1,6 @@
+2026-11-19 17:57:44 waiting for pid 47116
+2026-11-19 19:52:46 train milan: saute_0.06,saute_0.02,saute_0.005,ppo_pid_0.01,ppo_pid,ppo_pid_0.001
+2026-11-19 20:26:58 milan: 60 runs finished
+2026-11-19 20:26:58 train trentino: saute_0.06,saute_0.02,saute_0.005,ppo_pid_0.01,ppo_pid,ppo_pid_0.001
+2026-11-19 20:55:33 trentino: 60 runs finished
+2026-11-19 20:55:33 DONE

@@ -1,0 +1,2 @@
+2f54ca651f2596565ce6c554f2746db91dbde77a90d4e68e63811c8041fb4e88  data/processed/slices.npz
+e3c964bff548a2db660ef04ebc9a8ff5eb98e19ce20ffb659da8262e9fc2dd86  data/processed/trentino.npz

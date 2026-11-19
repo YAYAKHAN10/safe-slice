@@ -1,0 +1,55 @@
+2026-11-19 20:42:55 waiting for training (pid 47489)
+2026-11-19 20:55:56 all 120 new models present
+2026-11-19 20:55:56 == milan: confirm.py run
+2026-11-19 21:15:19 == milan: theorem2
+2026-11-19 21:15:36 == milan: report
+/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/confirm_report.py:38: DtypeWarning: Columns (27: detected) have mixed types. Specify dtype option on import or set low_memory=False.
+  ep = pd.read_csv(p)
+/Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/confirm_report.py:38: DtypeWarning: Columns (27: detected) have mixed types. Specify dtype option on import or set low_memory=False.
+  ep = pd.read_csv(p)
+## Claims (this dataset)
+
+| Claim | Cells | Supported here |
+|---|---|---|
+| C6 | {'confirm_surge': True, 'confirm_spatial': True} | yes |
+| C11 vs mpc+shield | {'confirm_surge': True} | yes |
+| C11 vs heuristic+repair (m=1.0) | {'confirm_surge': True} | yes |
+| C2+C8 vs priority heuristic | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C2+C8 vs chance-constrained MPC | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C2+C8 vs PPO-Lagrangian (avg-cost) | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C2+C8 vs CVaR-PPO, no verifier | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C8 vs Saute-RL | {'confirm_surge': True, 'confirm_spatial': True} | yes |
+| C8 vs PPO-PID Lagrangian | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C9 | {'confirm_id': 0.994, 'confirm_spatial': 0.997, 'confirm_surge': 0.999} | yes |
+| C1 | holds 136800/136800 | yes |
+| C7 (Theorem 2) | max gap 0.0e+00 | yes |
+wrote /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/results/confirm/confirm_report.md
+2026-11-19 21:15:41 == trentino: confirm.py run
+2026-11-19 21:53:01 == trentino: theorem2
+2026-11-19 21:53:26 == trentino: report
+| C11 vs heuristic+repair (m=1.0) | {'confirm_surge': True} | yes |
+| C2+C8 vs priority heuristic | {'confirm_surge': True, 'confirm_spatial': True} | yes |
+| C2+C8 vs chance-constrained MPC | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C2+C8 vs PPO-Lagrangian (avg-cost) | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C2+C8 vs CVaR-PPO, no verifier | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C8 vs Saute-RL | {'confirm_surge': False, 'confirm_spatial': False} | no |
+| C8 vs PPO-PID Lagrangian | {'confirm_surge': True, 'confirm_spatial': True} | yes |
+| C9 | {'confirm_id': 0.998, 'confirm_spatial': 0.999, 'confirm_surge': 0.999} | yes |
+| C1 | holds 136800/136800 | yes |
+| C7 (Theorem 2) | max gap 0.0e+00 | yes |
+wrote /Users/user1/Documents/Mustafa/sem7/cnet/phase 3/safe-slice/results/trentino/confirm/confirm_report.md
+
+Cross-dataset verdicts:
+  C1                                       SUPPORTED
+  C11 vs heuristic+repair (m=1.0)          SUPPORTED
+  C11 vs mpc+shield                        SUPPORTED
+  C2+C8 vs CVaR-PPO, no verifier           not supported
+  C2+C8 vs PPO-Lagrangian (avg-cost)       not supported
+  C2+C8 vs chance-constrained MPC          not supported
+  C2+C8 vs priority heuristic              not supported
+  C6                                       SUPPORTED
+  C7 (Theorem 2)                           SUPPORTED
+  C8 vs PPO-PID Lagrangian                 not supported
+  C8 vs Saute-RL                           not supported
+  C9                                       SUPPORTED
+2026-11-19 21:53:31 DONE

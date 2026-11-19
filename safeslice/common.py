@@ -37,7 +37,21 @@ ALGOS: dict[str, PPOConfig] = {
     "ppo_cvar": PPOConfig(constraint="cvar", limit=0.06),
     "ppo_cvar_cons": PPOConfig(constraint="cvar", limit=0.035),
     "safeslice_ppo": PPOConfig(shaping="sigmoid"),
+    # journal v2 baselines (ANALYSIS_PLAN_v2 section 3): Saute-RL per-step budgets, PPO-PID Lagrangian limits
+    "saute_0.06": PPOConfig(constraint="saute", limit=0.06),
+    "saute_0.02": PPOConfig(constraint="saute", limit=0.02),
+    "saute_0.005": PPOConfig(constraint="saute", limit=0.005),
+    "ppo_pid_0.01": PPOConfig(constraint="pid", limit=0.01),
+    "ppo_pid": PPOConfig(constraint="pid", limit=0.005),
+    "ppo_pid_0.001": PPOConfig(constraint="pid", limit=0.001),
 }
+V2_ALGOS = ["saute_0.06", "saute_0.02", "saute_0.005", "ppo_pid_0.01", "ppo_pid", "ppo_pid_0.001"]
+# exploratory sweep extension (ANALYSIS_PLAN_v2 amendment v2.8): tighter limits, to reach Safe-Slice v2's reward
+EXT_ALGOS = {"ppo_pid_0.0005": PPOConfig(constraint="pid", limit=0.0005), "ppo_pid_0.0002": PPOConfig(constraint="pid", limit=0.0002),
+             "saute_0.002": PPOConfig(constraint="saute", limit=0.002), "saute_0.001": PPOConfig(constraint="saute", limit=0.001),
+             "ppo_lag_0.0005": PPOConfig(constraint="avg", limit=0.0005), "ppo_lag_0.0002": PPOConfig(constraint="avg", limit=0.0002),
+             "ppo_cvar_0.02": PPOConfig(constraint="cvar", limit=0.02), "ppo_cvar_0.01": PPOConfig(constraint="cvar", limit=0.01)}
+ALGOS.update(EXT_ALGOS)
 
 
 def load_env_file() -> None:
@@ -47,6 +61,25 @@ def load_env_file() -> None:
             if "=" in line and not line.strip().startswith("#"):
                 k, v = line.split("=", 1)
                 os.environ.setdefault(k.strip(), v.strip())
+
+
+CONFIRM_DATA = ROOT / "data" / "processed" / "confirm" / f"{DATASET}.npz"
+CONFIRM_LOG = ROOT / "logs" / "confirm_access.log"
+
+
+def load_confirm(reason: str) -> dict[str, np.ndarray]:
+    """Sealed confirmatory splits (ANALYSIS_PLAN_v2.md): run once, at the end. Refuses unless
+    SAFESLICE_CONFIRM=1, and appends every access (time, dataset, reason) to logs/confirm_access.log
+    so the paper can report exactly how often the confirmatory data was touched."""
+    if os.environ.get("SAFESLICE_CONFIRM") != "1":
+        raise RuntimeError("Confirmatory data is sealed. Set SAFESLICE_CONFIRM=1 only for the final, "
+                           "pre-registered run (ANALYSIS_PLAN_v2.md).")
+    import datetime
+    CONFIRM_LOG.parent.mkdir(exist_ok=True)
+    with open(CONFIRM_LOG, "a", encoding="utf-8") as f:
+        f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}\t{DATASET}\t{reason}\n")
+    z = np.load(CONFIRM_DATA)
+    return {k: z[k] for k in z.files}
 
 
 def load_splits() -> dict[str, np.ndarray]:

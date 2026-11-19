@@ -1,0 +1,13 @@
+claim,dataset,cells,supported_here
+C6,trentino,"{'confirm_surge': True, 'confirm_spatial': True}",True
+C11 vs mpc+shield,trentino,{'confirm_surge': True},True
+C11 vs heuristic+repair (m=1.0),trentino,{'confirm_surge': True},True
+C2+C8 vs priority heuristic,trentino,"{'confirm_surge': True, 'confirm_spatial': True}",True
+C2+C8 vs chance-constrained MPC,trentino,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C2+C8 vs PPO-Lagrangian (avg-cost),trentino,"{'confirm_surge': False, 'confirm_spatial': False}",False
+"C2+C8 vs CVaR-PPO, no verifier",trentino,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C8 vs Saute-RL,trentino,"{'confirm_surge': False, 'confirm_spatial': False}",False
+C8 vs PPO-PID Lagrangian,trentino,"{'confirm_surge': True, 'confirm_spatial': True}",True
+C9,trentino,"{'confirm_id': 0.998, 'confirm_spatial': 0.999, 'confirm_surge': 0.999}",True
+C1,trentino,holds 136800/136800,True
+C7 (Theorem 2),trentino,max gap 0.0e+00,True
