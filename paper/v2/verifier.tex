@@ -1,0 +1,87 @@
+% Journal v2 — verifier section (feasible and infeasible states). \sysname is the method name (to be decided).
+% Drafted 2026-11-19 before the confirmatory run; contains no confirmatory numbers.
+\providecommand{\sysname}{$\langle$NAME$\rangle$}
+\providecommand{\cvar}{\mathrm{CVaR}}
+
+\subsection{Verifier: two regimes}\label{sec:verifier}
+At decision $t$ the verifier receives the allocator's proposal $p\in\mathbb{R}^3_{\ge0}$ and computes per-slice
+SLA floors $m_t=n(\hat d^{+}_t,q_t)$, the SLA needs evaluated at an upper forecast of next-step demand:
+$n_e(d)=0.95\,d_e$, $n_u(d)=\min\{x:L(x,d_u)\le L_{\max}\}$ and $n_m(d,q)=\max(0,q+d_m-Q_{\max})$, each
+non-decreasing in demand. The forecast $\hat d^{+}_{t,s}=(d_{t-1,s}+\epsilon_s)\exp(q_s[h_t]+\theta_{t,s})-\epsilon_s$
+uses the hour-of-day quantile $q_s[h]$ of one-step log growth on training traffic and an adaptive conformal
+offset $\theta_{t+1,s}=\mathrm{clip}\big(\theta_{t,s}+\gamma(\mathbb{1}[d_{t,s}>\hat d^{+}_{t,s}]-\alpha),-1,\theta_{\max}\big)$.
+A step is \emph{feasible} if $\sum_s m_{t,s}\le B$ and \emph{infeasible} otherwise.
+
+\textbf{Feasible states.} The verifier returns the Euclidean projection of $p$ onto
+$\{x\ge m_t,\ \sum_s x_s\le B\}$. Theorem~\ref{thm:bound} bounds the violation rate it can cause.
+
+\textbf{Infeasible states.} No allocation meets every floor, so there is no guarantee to enforce, and the
+question is which shortfall to accept. The verifier solves
+\begin{equation}\label{eq:repair}
+x_t\in\arg\min_{x\in\mathcal{X}_\Delta}\ \sum_{s}\cvar_\beta\!\big[g_s(x_s,D_s)\big]
+\;+\;\rho\sum_s\Big(\frac{x_s-p_s}{B}\Big)^2,\qquad
+\mathcal{X}_\Delta=\Big\{x\in\Delta\mathbb{Z}^3_{\ge0}:\ \textstyle\sum_s x_s\le B\Big\},
+\end{equation}
+where $D$ follows the verifier's own forecast distribution for the next step ($S$ equiprobable scenarios from
+the hour-of-day growth quantiles), $\Delta$ is the allocation grid, and the per-slice terms are the step
+cost's shortfalls without clipping, with an $H$-step look-ahead for the delay-tolerant mMTC backlog:
+\begin{align*}
+g_e(x,D)&=w_e\,\frac{(n_e(D)-x)^+}{D_e},\qquad g_u(x,D)=w_u\,\frac{(n_u(D)-x)^+}{n_u(D)},\\
+g_m(x,D)&=\frac{w_m}{H}\sum_{h=1}^{H}\frac{(Q_h(x)-Q_{\max})^+}{Q_{\max}+D_m},\qquad Q_0=q_t,\ Q_h=(Q_{h-1}+D_m-x)^+ .
+\end{align*}
+The look-ahead holds the step's mMTC demand and allocation for $H$ steps: starving the delay-tolerant slice
+now builds a backlog that violates its SLA later, which a one-step objective cannot see. The proximal term
+keeps the repair close to the allocator's risk-aware proposal. The adopted configuration ($H=3$, $\beta=0$,
+$\rho=1$, scenarios without the ACI shift) was selected on validation data among 16 variants by a rule fixed
+in advance (Section~\ref{sec:protocol}).
+
+\begin{theorem}\label{thm:repair}
+Let $c(x,D)=\sum_s w_s\,\sigma_s(x_s,D)$ be the simulator's step cost, with shortfalls $\sigma_s\in[0,1]$, and let
+$U_\beta(x)=\sum_s\cvar_\beta[g_s(x_s,D_s)]$ with $H=1$.
+\begin{enumerate}
+\item[(i)] \emph{(Bound without a dependence model.)} For every $x\ge0$ and every joint distribution of $(D_e,D_u,D_m)$
+with the forecast's marginals, $\cvar_\beta[c(x,D)]\le U_\beta(x)$. For $\beta=0$ this reads
+$\mathbb{E}[c(x,D)]\le U_0(x)$, with equality whenever no shortfall is clipped at 1 and the mMTC queue cap is
+inactive; for $\beta>0$, equality also needs comonotone demands.
+\item[(ii)] \emph{(Exact and fast.)} For any $H\ge1$, $\beta\in[0,1)$ and $\rho\ge0$, the objective of~\eqref{eq:repair}
+is a sum of convex functions $f_s(x_s)$. The greedy rule that assigns the $G=B/\Delta$ increments of $\Delta$
+one at a time to the slice with the largest decrease of its $f_s$ (stopping when no decrease is positive)
+returns an exact minimiser over $\mathcal{X}_\Delta$, in $O(S\,G+G\log G)$ time per state.
+\item[(iii)] \emph{(Grid error.)} If each $f_s$ is $L_s$-Lipschitz on $[0,B]$, the grid optimum exceeds the
+optimum over the continuous set $\{x\ge0:\sum_s x_s\le B\}$ by at most $\Delta\sum_s L_s$.
+\end{enumerate}
+\end{theorem}
+\begin{proof}
+(i) For each slice and scenario, $g_s(x_s,D)\ge w_s\sigma_s(x_s,D)$: the simulator's shortfall equals the
+unclipped term $g_s/w_s$ except that it is clipped at 1 and, for mMTC, computed from a backlog capped at
+$q_{\mathrm{cap}}$; both only lower it. $\cvar_\beta$ is monotone and subadditive (a coherent risk
+measure), hence $\cvar_\beta[c]\le\cvar_\beta[\sum_s g_s]\le\sum_s\cvar_\beta[g_s]$, and each
+$\cvar_\beta[g_s(x_s,D_s)]$ depends only on the marginal of $D_s$. For $\beta=0$, $\cvar_0=\mathbb{E}$ is additive,
+so the second inequality is an equality for any dependence; for $\beta>0$ it is an equality for comonotone
+summands. The first inequality is an equality when no clipping occurs.
+
+(ii) For a fixed scenario, $x\mapsto(n-x)^+$ is convex. For mMTC, $Q_1=(q+D_m-x)^+$ is convex and non-increasing in
+$x$; if $Q_{h-1}$ is convex, then $Q_{h-1}+D_m-x$ is convex and $Q_h$, its positive part, is convex; so every
+$(Q_h-Q_{\max})^+$ is convex. $\cvar_\beta$ is monotone and convex, and a monotone convex functional of a family
+of functions convex in $x$ is convex in $x$; the proximal term is convex. Hence the objective is
+$F(x)=\sum_s f_s(x_s)$ with each $f_s$ convex. Write $x_s=j_s\Delta$ and
+$\delta_s(i)=f_s((i-1)\Delta)-f_s(i\Delta)$. Convexity makes $\delta_s(\cdot)$ non-increasing, and
+$F(x)=\sum_s f_s(0)-\sum_s\sum_{i\le j_s}\delta_s(i)$. Minimising $F$ subject to $\sum_s j_s\le G$ is therefore
+maximising a sum of at most $G$ chosen decrements, where each slice's chosen decrements must form a prefix.
+Because each sequence is non-increasing, the $G$ largest positive decrements over all slices form such a
+union of prefixes, so taking them is optimal; this is exactly the greedy rule (the classical result for
+separable convex resource allocation). Evaluating $f_s$ on the grid costs $O(S\,G)$ per slice and selecting
+the $G$ largest decrements $O(G\log G)$.
+
+(iii) Let $x^\circ$ be a continuous minimiser and $\bar x_s=\Delta\lfloor x^\circ_s/\Delta\rfloor$; then
+$\bar x\in\mathcal{X}_\Delta$ and $F(\bar x)-F(x^\circ)\le\sum_s L_s|x^\circ_s-\bar x_s|\le\Delta\sum_s L_s$.
+\end{proof}
+
+\noindent\emph{Remarks.} (a) Theorem~\ref{thm:bound} covers feasible steps and charges every infeasible step as
+a possible violation ($\rho$); Theorem~\ref{thm:repair} says what the verifier optimises on those steps.
+Together they cover every state. (b) With $\beta=0$ the repair minimises (an upper bound on) the step's
+\emph{expected} shortfall cost, yet it lowers the \emph{tail} of the cost over the episode: on validation,
+every variant that chased the per-step tail ($\beta=0.95$) did worse, because the forecast's upper tail is
+inflated exactly during surges. (c) In the implementation $S=100$, $\Delta=0.5$~Mbps ($G=220$); on [n]
+infeasible confirmatory steps the greedy solution equals an exhaustive search over $\mathcal{X}_\Delta$ and is
+within [gap] of a $10\times$ finer grid (claim C7).

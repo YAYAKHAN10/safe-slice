@@ -1,0 +1,7 @@
+family,split,diff,p,n,p_holm,lower
+priority heuristic,confirm_surge,-0.04123770930884746,1.0,1,1.0,False
+PPO-Lagrangian (avg-cost),confirm_surge,,1.0,0,1.0,False
+"CVaR-PPO, no verifier",confirm_surge,,1.0,0,1.0,False
+priority heuristic,confirm_spatial,-0.030980924238313834,1.0,1,1.0,False
+PPO-Lagrangian (avg-cost),confirm_spatial,,1.0,0,1.0,False
+"CVaR-PPO, no verifier",confirm_spatial,,1.0,0,1.0,False

@@ -1,0 +1,10 @@
+2026-11-19 21:08:15 waiting for the main confirmatory run (pid 54267)
+2026-11-19 21:53:47 C5 replay: milan
+C5 milan id_test: Spearman rho = 0.734 (7 methods); per-step agreement 0.920
+C5 milan surge: Spearman rho = 0.927 (7 methods); per-step agreement 0.951
+agreement (any slice): 0.935
+2026-11-19 22:01:52 C5 replay: trentino
+C5 trentino id_test: Spearman rho = 0.964 (7 methods); per-step agreement 0.815
+C5 trentino surge: Spearman rho = 0.881 (7 methods); per-step agreement 0.978
+agreement (any slice): 0.896
+2026-11-19 22:11:49 DONE

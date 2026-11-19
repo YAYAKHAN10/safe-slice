@@ -1,0 +1,37 @@
+{'seed': -1, 'mode': 'heuristic m=1 (shrink)', 'case': 'val', 'viol_rate': np.float64(0.18348052536231885), 'cvar95': 0.0918901476178087, 'cvar99': 0.16126546813847414, 'reward': np.float64(0.7228523169834066), 'max_cost': 0.35423093453799215, 'wall_s': 0.046862125396728516}
+{'seed': -1, 'mode': 'heuristic m=1 + repair', 'case': 'val', 'viol_rate': np.float64(0.23539402173913043), 'cvar95': 0.16409946858207838, 'cvar99': 0.23413123064375507, 'reward': np.float64(0.7124838161691229), 'max_cost': 0.44260630768742737, 'wall_s': 4.013360977172852}
+{'seed': -1, 'mode': 'heuristic m=1 (shrink)', 'case': 'val + surge', 'viol_rate': np.float64(0.2779098731884058), 'cvar95': 0.2696604708665657, 'cvar99': 0.3891002881634684, 'reward': np.float64(0.7416135926989075), 'max_cost': 0.5317257738468459, 'wall_s': 0.04978466033935547}
+{'seed': -1, 'mode': 'heuristic m=1 + repair', 'case': 'val + surge', 'viol_rate': np.float64(0.34414628623188404), 'cvar95': 0.32712400806910524, 'cvar99': 0.4731586597263313, 'reward': np.float64(0.7187491057296885), 'max_cost': 0.65, 'wall_s': 4.879799127578735}
+{'seed': -1, 'mode': 'heuristic m=1 (shrink)', 'case': 'val + volatility', 'viol_rate': np.float64(0.4269134963768116), 'cvar95': 0.22899597654936985, 'cvar99': 0.30573221470680456, 'reward': np.float64(0.6738647126671831), 'max_cost': 0.5260172593544035, 'wall_s': 0.05523800849914551}
+{'seed': -1, 'mode': 'heuristic m=1 + repair', 'case': 'val + volatility', 'viol_rate': np.float64(0.435745018115942), 'cvar95': 0.29499462989932507, 'cvar99': 0.37439514378135064, 'reward': np.float64(0.6420975740014512), 'max_cost': 0.5325, 'wall_s': 6.80423903465271}
+{'seed': 0, 'mode': 'defer', 'case': 'val', 'viol_rate': np.float64(0.11962182971014493), 'cvar95': 0.0740252681958693, 'cvar99': 0.13213807999464547, 'reward': np.float64(0.6941525523820352), 'max_cost': 0.3413533868939771, 'wall_s': 0.33948516845703125}
+{'seed': 0, 'mode': 'defer', 'case': 'val + surge', 'viol_rate': np.float64(0.23335597826086957), 'cvar95': 0.22564830398558217, 'cvar99': 0.3324522733865706, 'reward': np.float64(0.7143045064537326), 'max_cost': 0.5037994395306119, 'wall_s': 0.29419803619384766}
+{'seed': 0, 'mode': 'defer', 'case': 'val + volatility', 'viol_rate': np.float64(0.288383152173913), 'cvar95': 0.17885909643124429, 'cvar99': 0.2533051324569645, 'reward': np.float64(0.6684757864518373), 'max_cost': 0.4834168057431033, 'wall_s': 0.2731971740722656}
+{'seed': 0, 'mode': 'repair (rho=0)', 'case': 'val', 'viol_rate': np.float64(0.17193161231884058), 'cvar95': 0.15838505262040803, 'cvar99': 0.23132734093549545, 'reward': np.float64(0.6848684287921991), 'max_cost': 0.44227698768238843, 'wall_s': 3.8185577392578125}
+{'seed': 0, 'mode': 'repair (rho=0)', 'case': 'val + surge', 'viol_rate': np.float64(0.2927423007246377), 'cvar95': 0.3253833959902378, 'cvar99': 0.4723485585799212, 'reward': np.float64(0.6931030523577966), 'max_cost': 0.65, 'wall_s': 5.0485310554504395}
+{'seed': 0, 'mode': 'repair (rho=0)', 'case': 'val + volatility', 'viol_rate': np.float64(0.37296195652173914), 'cvar95': 0.29341625981816977, 'cvar99': 0.3732277003257126, 'reward': np.float64(0.6225792185574461), 'max_cost': 0.5325, 'wall_s': 7.431588888168335}
+{'seed': 0, 'mode': 'repair (rho=0.1)', 'case': 'val', 'viol_rate': np.float64(0.1576653079710145), 'cvar95': 0.12346144180489763, 'cvar99': 0.19923707253147635, 'reward': np.float64(0.6860517743720712), 'max_cost': 0.3321704213603247, 'wall_s': 3.773810863494873}
+{'seed': 0, 'mode': 'repair (rho=0.1)', 'case': 'val + surge', 'viol_rate': np.float64(0.28374094202898553), 'cvar95': 0.3108087292161591, 'cvar99': 0.41041513654571066, 'reward': np.float64(0.6971589601122177), 'max_cost': 0.5527134479795317, 'wall_s': 4.987029314041138}
+{'seed': 0, 'mode': 'repair (rho=0.1)', 'case': 'val + volatility', 'viol_rate': np.float64(0.36294157608695654), 'cvar95': 0.2586244727598272, 'cvar99': 0.3443461088590829, 'reward': np.float64(0.6273429930526051), 'max_cost': 0.5325, 'wall_s': 7.294332981109619}
+{'seed': 0, 'mode': 'repair (rho=1)', 'case': 'val', 'viol_rate': np.float64(0.12375452898550725), 'cvar95': 0.08556481606743697, 'cvar99': 0.14200395257372214, 'reward': np.float64(0.6877380501642207), 'max_cost': 0.2528347950575259, 'wall_s': 3.5162391662597656}
+{'seed': 0, 'mode': 'repair (rho=1)', 'case': 'val + surge', 'viol_rate': np.float64(0.2419610507246377), 'cvar95': 0.23019462922715223, 'cvar99': 0.3261744482556257, 'reward': np.float64(0.703875601060885), 'max_cost': 0.4915833880682362, 'wall_s': 4.765986680984497}
+{'seed': 0, 'mode': 'repair (rho=1)', 'case': 'val + volatility', 'viol_rate': np.float64(0.3097259963768116), 'cvar95': 0.18081947812153937, 'cvar99': 0.23979422585694485, 'reward': np.float64(0.6442670631350471), 'max_cost': 0.4209849387398185, 'wall_s': 7.051156044006348}
+                 viol_rate                               cvar95                               cvar99                               reward                             
+case                   val val + surge val + volatility     val val + surge val + volatility     val val + surge val + volatility     val val + surge val + volatility
+mode                                                                                                                                                                  
+defer               0.1196      0.2334           0.2884  0.0740      0.2256           0.1789  0.1321      0.3325           0.2533  0.6942      0.7143           0.6685
+repair (rho=0)      0.1719      0.2927           0.3730  0.1584      0.3254           0.2934  0.2313      0.4723           0.3732  0.6849      0.6931           0.6226
+repair (rho=0.1)    0.1577      0.2837           0.3629  0.1235      0.3108           0.2586  0.1992      0.4104           0.3443  0.6861      0.6972           0.6273
+repair (rho=1)      0.1238      0.2420           0.3097  0.0856      0.2302           0.1808  0.1420      0.3262           0.2398  0.6877      0.7039           0.6443
+                        cvar95              ...                             
+case                       val val + surge  ... val + surge val + volatility
+mode                                        ...                             
+heuristic m=1 (shrink)  0.0919      0.2697  ...      0.2779           0.4269
+heuristic m=1 + repair  0.1641      0.3271  ...      0.3441           0.4357
+
+[2 rows x 9 columns]
+repair (rho=0): fail
+repair (rho=0.1): fail
+repair (rho=1): fail
+(only seeds [0]: not the decision run)
+D1 decision: keep defer

@@ -1,0 +1,19 @@
+2026-11-19 17:50:57 waiting for pid 45364
+2026-11-19 18:00:27 closed-loop ns-3 development run (4 validation surge episodes)
+cvar_ppo (k=0.06)             1.0000  0.2970
+heuristic (m=2.0)             0.9922  0.2783
+flow-level, same episodes:
+                            viol_rate  cvar95
+method                                      
+Safe-Slice (rule planner)     0.2756  0.0804
+cvar_ppo (k=0.06)             0.3125  0.0816
+heuristic (m=2.0)             0.2737  0.0881
+C10 viol_rate: Safe-Slice − heuristic m=2 = -0.0094 (Wilcoxon p = 1, 4 pairs)
+C10 cvar95: Safe-Slice − heuristic m=2 = +0.0133 (Wilcoxon p = 1, 4 pairs)
+pooled CVaR95 Safe-Slice (rule planner): 0.2955 [0.2127, 0.3699]
+pooled CVaR95 heuristic (m=2.0): 0.2969 [0.2354, 0.3456]
+2026-11-19 18:21:40 evaluate: URLLC mismatch, milan (development splits)
+2026-11-19 18:36:49 evaluate: URLLC mismatch, trentino (development splits)
+2026-11-19 19:04:43 evaluate: URLLC aware, milan (development splits)
+2026-11-19 19:22:21 evaluate: URLLC aware, trentino (development splits)
+2026-11-19 19:52:38 DONE

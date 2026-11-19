@@ -20,11 +20,17 @@ Splits (episode = one site x one day):
     temporal_shift ID sites  x Dec 24,25,26,31, Jan 1   (holiday traffic)
     spatial_shift  unseen busier sites (1.2-1.5x the mean ID load) x Nov 25-29
 The synthetic surge split is generated at evaluation time from id_test (see evaluate.py).
+
+    python data/build_dataset.py --confirm   # sealed confirmatory splits -> data/processed/confirm/<dataset>.npz
+        confirm_id       ID sites x weekdays Dec 2-20
+        confirm_spatial  the same unseen busier sites x weekdays Dec 2-20
+    (confirm surge is generated at evaluation time from confirm_id, like surge from id_test)
 """
 from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +47,11 @@ TRAIN = ["2013-11-04", "2013-11-05", "2013-11-06", "2013-11-07", "2013-11-08", "
 VAL = ["2013-11-21", "2013-11-22"]
 TEST = ["2013-11-25", "2013-11-26", "2013-11-27", "2013-11-28", "2013-11-29"]
 HOLIDAY = ["2013-12-24", "2013-12-25", "2013-12-26", "2013-12-31", "2014-01-01"]
+# Confirmatory days (journal v2): weekdays Dec 2-20, sealed until the final run (ANALYSIS_PLAN_v2.md).
+CONFIRM = ["2013-12-02", "2013-12-03", "2013-12-04", "2013-12-05", "2013-12-06", "2013-12-09", "2013-12-10",
+           "2013-12-11", "2013-12-12", "2013-12-13", "2013-12-16", "2013-12-17", "2013-12-18", "2013-12-19",
+           "2013-12-20"]
+CONFIRM_OUT = ROOT / "data" / "processed" / "confirm" / f"{os.environ.get('SAFESLICE_DATASET', 'milan')}.npz"
 BASE = np.array([45.0, 12.0, 8.0])  # mean Mbps for eMBB, URLLC, mMTC at a typical site
 N_ID, N_HOT = 64, 24
 HOT_BAND = (1.2, 1.5)  # spatial-shift sites: load relative to the mean ID site (training period)
@@ -83,6 +94,20 @@ def main():
         x = scale(load(days)[sites], sites)                          # (S, D, 144, 3)
         meta = [(int(s), d) for s in sites for d in days]
         return np.maximum(x.reshape(-1, 144, 3), 1e-3).astype(np.float32), meta
+
+    if "--confirm" in sys.argv[1:]:
+        # Confirmatory splits: same sites and scaling (all fit on training data), unseen days.
+        # Written to a separate, sealed file; only episode counts are printed (no peeking).
+        splits = {"confirm_id": episodes(CONFIRM, id_sites), "confirm_spatial": episodes(CONFIRM, hot_sites)}
+        CONFIRM_OUT.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(CONFIRM_OUT, **{k: v[0] for k, v in splits.items()})
+        CONFIRM_OUT.with_suffix(".json").write_text(json.dumps({
+            "days": CONFIRM, "id_sites": id_sites.tolist(), "hot_sites": hot_sites.tolist(),
+            "episodes": {k: v[1] for k, v in splits.items()}}, indent=1))
+        for k, v in splits.items():
+            print(f"{k:15s} episodes={len(v[0]):4d}")
+        print("saved", CONFIRM_OUT)
+        return
 
     splits, meta = {}, {}
     for name, days, sites in [("train", TRAIN, id_sites), ("val", VAL, id_sites), ("id_test", TEST, id_sites),

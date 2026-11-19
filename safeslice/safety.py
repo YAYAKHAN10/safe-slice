@@ -57,7 +57,19 @@ class UpperForecaster:
         by_hour = [r[:, hour == h].reshape(-1, 3) for h in range(24)]
         self.q = np.stack([np.quantile(x, self.level, axis=0) for x in by_hour])
         self.q50 = np.stack([np.quantile(x, 0.5, axis=0) for x in by_hour])
+        # full growth distribution (equiprobable scenarios) for the risk-optimal repair (RiskRepair)
+        self.u = (np.arange(self.n_scen) + 0.5) / self.n_scen
+        self.qgrid = np.stack([np.quantile(x, self.u, axis=0) for x in by_hour])     # (24, S, 3)
         return self
+
+    n_scen = 100
+
+    def scenarios(self, last: np.ndarray, t: int = 0, theta=0.0) -> np.ndarray:
+        """(N, S, 3) equiprobable next-step demand scenarios, shifted by the ACI log offset theta."""
+        th = np.asarray(theta, dtype=np.float64)
+        th = th[:, None, :] if th.ndim == 2 else th
+        g = self.qgrid[min(t, 143) // 6][None]
+        return np.maximum((last[:, None, :] + self.eps) * np.exp(g + th) - self.eps, 0.0)
 
     def upper(self, last: np.ndarray, margin: float | np.ndarray = 1.0, t: int = 0, theta=0.0) -> np.ndarray:
         """Upper forecast; `margin` scales the calibrated growth, `theta` is the ACI log offset."""
@@ -98,7 +110,7 @@ class Verifier:
 
     def _needs(self, d: np.ndarray, queue: np.ndarray) -> np.ndarray:
         c = self.cfg
-        return np.stack([c.embb_sla * d[:, 0], d[:, 1] + c.urllc_headroom,
+        return np.stack([c.embb_sla * d[:, 0], c.urllc_need(d[:, 1]),
                          np.maximum(0.0, queue + d[:, 2] - c.mmtc_qmax)], 1)
 
     def floors(self, last_demand: np.ndarray, queue: np.ndarray, margin=1.0, t: int = 0,
@@ -106,13 +118,16 @@ class Verifier:
         """SLA floors for step t from the demand of step t-1. Call once per step (it updates ACI).
         `min_demand` (from operator intents) can only raise the demand forecast, never lower it."""
         self._adapt(last_demand, t)
+        self._ctx = (last_demand, queue, t, min_demand)                  # for RiskRepair
         self._up = self.fc.upper(last_demand, 1.0, t, self.theta)
         self.pt = self._needs(self.fc.point(last_demand, t), queue)      # used if floors do not fit
         return self._needs(np.maximum(self.fc.upper(last_demand, margin, t, self.theta), min_demand), queue)
 
     def project(self, x: np.ndarray, floors: np.ndarray, pt: np.ndarray | None = None,
-                defer: bool = False, priority: np.ndarray | None = None) -> tuple[np.ndarray, VerifyReport]:
-        """pt: point-forecast needs. If the floors exceed B: keep the proposal (defer) or shrink towards pt.
+                defer: bool = False, priority: np.ndarray | None = None,
+                repair: "RiskRepair | None" = None) -> tuple[np.ndarray, VerifyReport]:
+        """pt: point-forecast needs. If the floors exceed B: the risk-optimal repair (if given), else
+        keep the proposal (defer) or shrink towards pt.
         priority (N,): slice an operator intent protects (-1: none); when deferring, that slice still
         gets its floor and the other slices share the rest in the proposal's proportions."""
         B = self.cfg.B
@@ -120,8 +135,15 @@ class Verifier:
         pt = np.zeros_like(floors) if pt is None else np.minimum(pt, floors)
         out = np.empty_like(x)
         infeasible = floors.sum(1) > B
+        risk = {}
+        if repair is not None and infeasible.any():
+            idx = np.where(infeasible)[0]
+            risk = dict(zip(idx.tolist(), repair(self, idx, x[idx])))
         for i in range(len(x)):
             m = floors[i]
+            if i in risk:
+                out[i] = risk[i]
+                continue
             if infeasible[i] and defer:
                 k = -1 if priority is None else int(priority[i])
                 if 0 <= k and m[k] <= B:
@@ -155,6 +177,104 @@ class Verifier:
             out[i] = np.maximum(m, x[i] - hi)
         change = np.abs(out - x).sum(1)
         return out, VerifyReport(change > 1e-6, change, infeasible)
+
+
+class RiskRepair:
+    """Risk-optimal repair for infeasible states (journal v2, ANALYSIS_PLAN_v2 D1).
+
+    When the SLA floors do not fit in B there is no allocation that meets every floor. Instead of
+    deferring to the allocator, choose
+
+        x* = argmin_{x >= 0, sum x <= B}  U(x) + rho * sum_k ((x_k - p_k) / B)^2,
+        U(x) = sum_k CVaR_beta[ g_k(x_k, D_k) ],   g_k = w_k * max(0, (n_k(D_k) - x_k) / z_k(D_k)),
+
+    where D_k follows the verifier's own forecast distribution for the next step (the hour-of-day
+    distribution of one-step log growth, S equiprobable scenarios, shifted by the ACI offset theta),
+    n_k is the slice's SLA need and z_k its normaliser exactly as in the step cost, w_k the cost
+    weights and p the allocator's proposal (rho = 0: ignore it).
+
+    Theorem 2 (stated in the paper):
+      (i)  g_k >= the slice's true shortfall term for every x (the true term additionally clips at 1
+           and caps the mMTC queue), and CVaR is monotone and subadditive, so for ANY dependence
+           between the slices' demands   CVaR_beta[c(x, D)] <= U(x);   equality holds for comonotone
+           demands without clipping. The repair therefore minimises a bound on the step's tail cost
+           that does not need a model of cross-slice correlation.
+      (ii) each g_k is convex and piecewise linear in x_k, so U and the objective are separable and
+           convex; on the grid x_k in {0, Δ, ..., B} the greedy rule "give the next Δ to the slice
+           with the largest decrease of its term" is exactly optimal (the marginal decreases of a
+           convex function are non-increasing, so selecting the largest B/Δ of them is consistent),
+           and the grid optimum is within L·Δ of the continuous optimum (L = the largest slope).
+    """
+
+    def __init__(self, cfg, beta: float = 0.95, prox: float = 0.0, delta: float = 0.5, chunk: int = 32,
+                 horizon: int = 1, shift: bool = True):
+        """horizon: mMTC look-ahead H (v2.1; 1 = myopic, as registered). shift: apply the ACI offset theta
+        to the scenarios (registered) or use the calibrated distribution (theta then only sets the floors)."""
+        self.cfg, self.beta, self.prox, self.chunk = cfg, beta, prox, chunk
+        self.horizon, self.shift = horizon, shift
+        self.G = int(round(cfg.B / delta))
+        self.X = np.linspace(0.0, cfg.B, self.G + 1)                   # grid of allocations per slice
+
+    def objective(self, D: np.ndarray, queue: np.ndarray, x: np.ndarray, proposal: np.ndarray | None = None
+                  ) -> np.ndarray:
+        """U(x) (+ proximal term) for scenarios D (n,S,3), queue (n,), allocations x (n,...,3) -> (n,...)."""
+        f = self._terms(D, queue, x[..., None, :])
+        if self.prox and proposal is not None:
+            f = f + self.prox * ((x - proposal.reshape(len(x), *[1] * (x.ndim - 2), 3)) / self.cfg.B) ** 2
+        return f.sum(-1)
+
+    def _terms(self, D, queue, x):
+        """Per-slice CVaR_beta of g_k. D (n,S,3); x broadcastable to (n,...,1,3) -> (n,...,3)."""
+        c, w = self.cfg, self.cfg.cost_w
+        extra = x.ndim - 3                                             # grid axes between n and S
+
+        def R(a):
+            return a.reshape(a.shape[0], *[1] * extra, *a.shape[1:])
+        De, Du, Dm = R(D[..., 0]), R(D[..., 1]), R(D[..., 2])         # (n, [1]*extra, S)
+        xe, xu, xm = x[..., 0], x[..., 1], x[..., 2]
+        ge = w[0] * np.maximum(0.0, (c.embb_sla * De - xe) / np.maximum(De, 1e-6))
+        nu = c.urllc_need(Du)
+        gu = w[1] * np.maximum(0.0, (nu - xu) / nu)
+        q, gm = R(np.asarray(queue, dtype=np.float64)[:, None]), 0.0   # mMTC backlog over H steps (convex in x)
+        for _ in range(self.horizon):
+            q = np.maximum(0.0, q + Dm - xm)
+            gm = gm + np.maximum(0.0, (q - c.mmtc_qmax) / (c.mmtc_qmax + Dm))
+        g = np.stack([ge, gu, w[2] * gm / self.horizon], -1)          # (n, ..., S, 3)
+        k = max(1, int(round((1 - self.beta) * D.shape[1])))           # equiprobable scenarios: mean of top k
+        top = -np.partition(-g, k - 1, axis=-2)[..., :k, :]
+        return top.mean(-2)
+
+    def solve(self, D: np.ndarray, queue: np.ndarray, proposal: np.ndarray) -> np.ndarray:
+        """Exact grid optimum of the repair problem for scenarios D (n,S,3) -> (n,3)."""
+        out = np.empty((len(D), 3))
+        X, B = self.X, self.cfg.B
+        for s in range(0, len(D), self.chunk):
+            d, q, p = D[s:s + self.chunk], queue[s:s + self.chunk], proposal[s:s + self.chunk]
+            f = self._terms(d, q, np.broadcast_to(X[None, :, None, None], (1, len(X), 1, 3)))   # (n, G+1, 3)
+            if self.prox:
+                f = f + self.prox * ((X[None, :, None] - p[:, None, :]) / B) ** 2
+            dec = (f[:, :-1] - f[:, 1:]).transpose(0, 2, 1)             # (n, 3, G) non-increasing in G
+            flat = dec.reshape(len(d), -1)
+            thr = -np.partition(-flat, self.G - 1, axis=1)[:, self.G - 1]  # G-th largest decrease
+            take = (dec > thr[:, None, None]) & (dec > 0)
+            cnt = take.sum(2)
+            # ties at the threshold: fill the remaining budget slice by slice (any order is optimal)
+            tie = (dec == thr[:, None, None]) & (thr[:, None, None] > 0)
+            room = self.G - cnt.sum(1)
+            for k in range(3):
+                add = np.minimum(tie[:, k].sum(1), room)
+                cnt[:, k] += add
+                room -= add
+            out[s:s + self.chunk] = cnt * (B / self.G)
+        return out
+
+    def __call__(self, verifier: Verifier, idx: np.ndarray, proposal: np.ndarray) -> np.ndarray:
+        last, queue, t, min_demand = verifier._ctx
+        th = verifier.theta[idx] if verifier.theta is not None and self.shift else 0.0
+        D = verifier.fc.scenarios(last[idx], t, th)
+        if np.ndim(min_demand) == 2:                                    # intents can only raise demand
+            D = np.maximum(D, np.asarray(min_demand)[idx][:, None, :])
+        return self.solve(D, np.asarray(queue)[idx], proposal)
 
 
 class ShiftDetector:
